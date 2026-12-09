@@ -1,4 +1,4 @@
-# MLBB Android Skin Patcher (Dev Environment)
+# MLBB Android Skin Patcher
 
 Development environment untuk patcher skin Android (*Mobile Legends: Bang Bang*) yang mengadopsi arsitektur wrapper GUI Win32 + worker CLI JSON dari `acepatchindo`, dengan backend khusus **ADB + Unity AssetBundle (`dragon2017/assets`)** dan **Skin Glossary** (perpustakaan skin lokal yang di-upload user agar bisa dipakai ulang kapan saja).
 
