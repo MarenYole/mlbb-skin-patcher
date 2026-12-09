@@ -17,6 +17,7 @@
 #include <shlwapi.h>
 
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <cwctype>
 #include <deque>
@@ -55,10 +56,57 @@ namespace Theme {
     static const Gdiplus::Color AccentRed(0xFF, 0xEF, 0x44, 0x44);
     static const Gdiplus::Color AccentRedBg(0xFF, 0x2B, 0x0E, 0x0E);
     static const Gdiplus::Color AccentYellow(0xFF, 0xEA, 0xB3, 0x08);
+    static const Gdiplus::Color AccentBlue(0xFF, 0x38, 0xBD, 0xF8);
+    static const Gdiplus::Color AccentBlueBg(0xFF, 0x0A, 0x22, 0x30);
+    static const Gdiplus::Color AccentPurple(0xFF, 0xC0, 0x84, 0xFC);
+    static const Gdiplus::Color AccentPurpleBg(0xFF, 0x23, 0x11, 0x33);
     static const Gdiplus::Color SecondaryHoverBg(0xFF, 0x1A, 0x1A, 0x1D);
     static const Gdiplus::Color ScrollTrack(0xFF, 0x14, 0x14, 0x16);
     static const Gdiplus::Color ScrollThumb(0xFF, 0x4A, 0x4A, 0x54);
 }
+
+enum RoleGroupIdx {
+    ROLE_JUNGLE = 0,
+    ROLE_MID_LANER = 1,
+    ROLE_GOLD_LANER = 2,
+    ROLE_EXP_LANER = 3,
+    ROLE_ROAMER = 4,
+    ROLE_COUNT = 5
+};
+
+struct RoleGroupDef {
+    const char* id;
+    const wchar_t* label;
+    const wchar_t* short_label;
+    Gdiplus::Color accent;
+    Gdiplus::Color bg;
+};
+
+static const RoleGroupDef kRoleGroups[ROLE_COUNT] = {
+    { "jungle",     L"Jungle",     L"JGL",  Gdiplus::Color(0xFF, 0x10, 0xB9, 0x81), Gdiplus::Color(0xFF, 0x0A, 0x26, 0x1E) },
+    { "mid_laner",  L"Mid Laner",  L"MID",  Gdiplus::Color(0xFF, 0xC0, 0x84, 0xFC), Gdiplus::Color(0xFF, 0x23, 0x11, 0x33) },
+    { "gold_laner", L"Gold Laner", L"GOLD", Gdiplus::Color(0xFF, 0xFB, 0xBF, 0x24), Gdiplus::Color(0xFF, 0x2B, 0x20, 0x09) },
+    { "exp_laner",  L"EXP Laner",  L"EXP",  Gdiplus::Color(0xFF, 0xFB, 0x92, 0x3C), Gdiplus::Color(0xFF, 0x2C, 0x16, 0x09) },
+    { "roamer",     L"Roamer",     L"ROAM", Gdiplus::Color(0xFF, 0x38, 0xBD, 0xF8), Gdiplus::Color(0xFF, 0x0A, 0x22, 0x30) },
+};
+
+enum GroupMenuCmd {
+    CMD_TOGGLE_FOCUS_BASE     = 1000,
+    CMD_CLEAR_FOCUS_GROUPS    = 1020,
+    CMD_ADD_SELECTED_BASE     = 1100,
+    CMD_REMOVE_SELECTED_BASE  = 1120,
+    CMD_CLEAR_SELECTED_GROUPS = 1140,
+    CMD_SELECT_GROUP_BASE     = 1200,
+    CMD_FILTER_ALL            = 1300,
+    CMD_FILTER_GROUP_BASE     = 1301,
+    CMD_ROW_TOGGLE_BATCH           = 1400,
+    CMD_ROW_INSTALL_ONE            = 1401,
+    CMD_AUTO_ASSIGN_GROUPS         = 1410,
+    CMD_AUTO_ASSIGN_GROUPS_FORCE   = 1411,
+    CMD_CONVERT_IOS_ONE            = 1420,
+    CMD_CONVERT_IOS_BATCH          = 1421,
+    CMD_CONVERT_IOS_GROUP_BASE     = 1430
+};
 
 enum ButtonId {
     BTN_NONE = -1,
@@ -68,15 +116,24 @@ enum ButtonId {
     BTN_UPLOAD_FOLDER = 3,
     BTN_REFRESH_GLOSSARY = 4,
     BTN_DELETE_SKIN = 5,
-    BTN_SELECT_ALL = 6,
-    BTN_CLEAR_SELECTION = 7,
-    BTN_SCAN_USB = 8,
-    BTN_INSTALL_SKIN = 9,
-    BTN_BATCH_PATCH = 10,
-    BTN_RESTORE_SKIN = 11,
-    BTN_CLEAR = 12,
-    BTN_TOGGLE_CURRENT = 13,
-    BTN_CLEAR_SEARCH = 14
+    BTN_TOOLBAR_GROUP = 6,
+    BTN_SELECT_ALL = 7,
+    BTN_CLEAR_SELECTION = 8,
+    BTN_SCAN_USB = 9,
+    BTN_INSTALL_SKIN = 10,
+    BTN_BATCH_PATCH = 11,
+    BTN_RESTORE_SKIN = 12,
+    BTN_CLEAR = 13,
+    BTN_TOGGLE_CURRENT = 14,
+    BTN_ADD_TO_GROUP = 15,
+    BTN_CONVERT_IOS = 16,
+    BTN_CLEAR_SEARCH = 17,
+    BTN_FILTER_ALL = 18,
+    BTN_FILTER_JUNGLE = 19,
+    BTN_FILTER_MID = 20,
+    BTN_FILTER_GOLD = 21,
+    BTN_FILTER_EXP = 22,
+    BTN_FILTER_ROAMER = 23
 };
 
 struct RectButton {
@@ -86,6 +143,11 @@ struct RectButton {
     bool primary = false;
     bool danger = false;
     bool accent_green = false;
+    bool accent_blue = false;
+    bool accent_purple = false;
+    bool is_filter_tab = false;
+    bool tab_active = false;
+    int role_idx = -1;
 };
 
 struct GlossaryItem {
@@ -99,6 +161,7 @@ struct GlossaryItem {
     std::wstring preview_relpath;
     std::wstring preview_abspath;
     std::wstring search_blob;
+    unsigned int group_mask = 0;
     bool selected = false;
 };
 
@@ -106,6 +169,7 @@ struct AppState {
     std::vector<GlossaryItem> glossary;
     std::vector<int> filtered_indices;
     std::wstring search_query;
+    int active_group_filter = -1;   // -1 = all, 0..4 = RoleGroupIdx
     int selected_glossary_idx = -1; // index into glossary
     int scroll_offset = 0;          // index into filtered_indices
     bool dragging_scroll = false;
@@ -121,13 +185,15 @@ struct AppState {
 };
 
 static const int kVisibleRows = 8;
+static const int kGroupBarY = 132;
+static const int kGroupBarH = 24;
 static const int kSearchBoxX = 28;
-static const int kSearchBoxY = 132;
+static const int kSearchBoxY = 162;
 static const int kSearchBoxW = 468;
-static const int kSearchBoxH = 28;
-static const int kRowStartY = 166;
-static const int kRowHeight = 56;
-static const int kRowPitch = 60;
+static const int kSearchBoxH = 26;
+static const int kRowStartY = 194;
+static const int kRowHeight = 52;
+static const int kRowPitch = 56;
 static const int kScrollTrackX = 500;
 static const int kScrollTrackW = 8;
 static const size_t kMaxPreviewCache = 64;
@@ -283,11 +349,69 @@ static void ClearPreviewCache() {
     g_preview_lru.clear();
 }
 
+static int RoleIndexFromId(const std::string& raw) {
+    std::string norm;
+    norm.reserve(raw.size());
+    for (unsigned char c : raw) {
+        if (c == '-' || c == ' ') {
+            if (!norm.empty() && norm.back() != '_') norm.push_back('_');
+        } else if (c >= 'A' && c <= 'Z') {
+            norm.push_back((char)(c - 'A' + 'a'));
+        } else if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_') {
+            norm.push_back((char)c);
+        }
+    }
+    while (!norm.empty() && norm.front() == '_') norm.erase(norm.begin());
+    while (!norm.empty() && norm.back() == '_') norm.pop_back();
+
+    if (norm == "jungle" || norm == "jungler" || norm == "jgl") return ROLE_JUNGLE;
+    if (norm == "mid_laner" || norm == "midlaner" || norm == "mid") return ROLE_MID_LANER;
+    if (norm == "gold_laner" || norm == "goldlaner" || norm == "gold") return ROLE_GOLD_LANER;
+    if (norm == "exp_laner" || norm == "explaner" || norm == "exp") return ROLE_EXP_LANER;
+    if (norm == "roamer" || norm == "roam") return ROLE_ROAMER;
+    return -1;
+}
+
+static int CountItemGroups(unsigned int mask) {
+    int count = 0;
+    for (int r = 0; r < ROLE_COUNT; ++r) {
+        if (mask & (1u << r)) count++;
+    }
+    return count;
+}
+
+static void RebuildItemSearchBlob(GlossaryItem& item) {
+    std::wstring blob = item.hero + L" " + item.skin + L" " + item.pack_id + L" " + item.name;
+    for (int r = 0; r < ROLE_COUNT; ++r) {
+        if (item.group_mask & (1u << r)) {
+            blob += L" ";
+            blob += kRoleGroups[r].label;
+            blob += L" ";
+            blob += Utf8ToWide(kRoleGroups[r].id);
+        }
+    }
+    item.search_blob = ToLowerWide(blob);
+}
+
+static std::array<int, ROLE_COUNT> CountGroupsLocked() {
+    std::array<int, ROLE_COUNT> counts = { 0, 0, 0, 0, 0 };
+    for (const auto& item : g_state.glossary) {
+        for (int r = 0; r < ROLE_COUNT; ++r) {
+            if (item.group_mask & (1u << r)) counts[r]++;
+        }
+    }
+    return counts;
+}
+
 static void RebuildFilterLocked() {
     g_state.filtered_indices.clear();
     std::wstring q = ToLowerWide(g_state.search_query);
     for (int i = 0; i < (int)g_state.glossary.size(); ++i) {
-        if (q.empty() || g_state.glossary[i].search_blob.find(q) != std::wstring::npos) {
+        const auto& item = g_state.glossary[i];
+        bool match_group = (g_state.active_group_filter < 0) ||
+                           ((item.group_mask & (1u << g_state.active_group_filter)) != 0);
+        bool match_search = q.empty() || (item.search_blob.find(q) != std::wstring::npos);
+        if (match_group && match_search) {
             g_state.filtered_indices.push_back(i);
         }
     }
@@ -317,47 +441,116 @@ static int CountQueuedLocked() {
     return count;
 }
 
-static std::vector<RectButton> GetButtons(int queued_count, bool has_current, bool current_selected, bool has_search) {
+static std::vector<RectButton> GetButtons(
+    int queued_count,
+    bool has_current,
+    bool current_selected,
+    int current_group_count,
+    bool has_search,
+    int active_group_filter,
+    const std::array<int, ROLE_COUNT>& group_counts
+) {
     std::wstring batch_label = L"Batch Patch (" + std::to_wstring(queued_count) + L")";
     std::vector<RectButton> btns = {
-        { BTN_MINIMIZE,         1072,   6,  38, 26, L"-", false, false, false },
-        { BTN_CLOSE,            1116,   6,  38, 26, L"X", false, true,  false },
-        { BTN_UPLOAD_ZIP,         20,  48, 104, 34, L"Upload .ZIP", false, false, false },
-        { BTN_UPLOAD_FOLDER,     132,  48, 116, 34, L"Upload Folder", false, false, false },
-        { BTN_REFRESH_GLOSSARY,  256,  48,  78, 34, L"Refresh", false, false, false },
-        { BTN_DELETE_SKIN,       342,  48,  68, 34, L"Hapus", false, true,  false },
-        { BTN_SELECT_ALL,        422,  48, 100, 34, L"Pilih Semua", false, false, false },
-        { BTN_CLEAR_SELECTION,   530,  48,  92, 34, L"Reset Pilih", false, false, false },
-        { BTN_SCAN_USB,          634,  48,  90, 34, L"Scan USB", false, false, false },
-        { BTN_INSTALL_SKIN,      732,  48, 104, 34, L"Install 1 Skin", false, false, false },
-        { BTN_BATCH_PATCH,       844,  48, 134, 34, batch_label, true,  false, false },
-        { BTN_RESTORE_SKIN,      986,  48,  74, 34, L"Restore", false, true,  false },
-        { BTN_CLEAR,            1068,  48,  72, 34, L"Clear Log", false, false, false },
+        { BTN_MINIMIZE,         1072,   6,  38, 26, L"-", false, false, false, false, false, false, false, -1 },
+        { BTN_CLOSE,            1116,   6,  38, 26, L"X", false, true,  false, false, false, false, false, -1 },
+        { BTN_UPLOAD_ZIP,         20,  48,  92, 34, L"Upload .ZIP", false, false, false, false, false, false, false, -1 },
+        { BTN_UPLOAD_FOLDER,     118,  48, 104, 34, L"Upload Folder", false, false, false, false, false, false, false, -1 },
+        { BTN_REFRESH_GLOSSARY,  228,  48,  66, 34, L"Refresh", false, false, false, false, false, false, false, -1 },
+        { BTN_DELETE_SKIN,       300,  48,  58, 34, L"Hapus", false, true,  false, false, false, false, false, -1 },
+        { BTN_TOOLBAR_GROUP,     366,  48,  88, 34, L"Menu Grup", false, false, false, true,  false, false, false, -1 },
+        { BTN_SELECT_ALL,        462,  48,  90, 34, L"Pilih Semua", false, false, false, false, false, false, false, -1 },
+        { BTN_CLEAR_SELECTION,   558,  48,  84, 34, L"Reset Pilih", false, false, false, false, false, false, false, -1 },
+        { BTN_SCAN_USB,          650,  48,  82, 34, L"Scan USB", false, false, false, false, false, false, false, -1 },
+        { BTN_INSTALL_SKIN,      738,  48,  98, 34, L"Install 1 Skin", false, false, false, false, false, false, false, -1 },
+        { BTN_BATCH_PATCH,       842,  48, 134, 34, batch_label, true,  false, false, false, false, false, false, -1 },
+        { BTN_RESTORE_SKIN,      984,  48,  74, 34, L"Restore", false, true,  false, false, false, false, false, -1 },
+        { BTN_CLEAR,            1064,  48,  76, 34, L"Clear Log", false, false, false, false, false, false, false, -1 },
     };
+
+    // Role Group filter tabs inside Left Panel (X: 28..496, Y: 132..156)
+    auto makeRoleTabLabel = [&](int r, const wchar_t* full_name, const wchar_t* compact_name) {
+        if (group_counts[r] > 0) {
+            return std::wstring(compact_name) + L" (" + std::to_wstring(group_counts[r]) + L")";
+        }
+        return std::wstring(full_name);
+    };
+    btns.push_back({ BTN_FILTER_ALL,     28, kGroupBarY, 60, kGroupBarH, L"Semua", false, false, false, false, false, true, active_group_filter == -1, -1 });
+    btns.push_back({ BTN_FILTER_JUNGLE,  92, kGroupBarY, 74, kGroupBarH, makeRoleTabLabel(ROLE_JUNGLE, L"Jungle", L"Jungle"), false, false, false, false, false, true, active_group_filter == ROLE_JUNGLE, ROLE_JUNGLE });
+    btns.push_back({ BTN_FILTER_MID,    170, kGroupBarY, 82, kGroupBarH, makeRoleTabLabel(ROLE_MID_LANER, L"Mid Laner", L"Mid"), false, false, false, false, false, true, active_group_filter == ROLE_MID_LANER, ROLE_MID_LANER });
+    btns.push_back({ BTN_FILTER_GOLD,   256, kGroupBarY, 84, kGroupBarH, makeRoleTabLabel(ROLE_GOLD_LANER, L"Gold Laner", L"Gold"), false, false, false, false, false, true, active_group_filter == ROLE_GOLD_LANER, ROLE_GOLD_LANER });
+    btns.push_back({ BTN_FILTER_EXP,    344, kGroupBarY, 78, kGroupBarH, makeRoleTabLabel(ROLE_EXP_LANER, L"EXP Laner", L"EXP"), false, false, false, false, false, true, active_group_filter == ROLE_EXP_LANER, ROLE_EXP_LANER });
+    btns.push_back({ BTN_FILTER_ROAMER, 426, kGroupBarY, 70, kGroupBarH, makeRoleTabLabel(ROLE_ROAMER, L"Roamer", L"Roam"), false, false, false, false, false, true, active_group_filter == ROLE_ROAMER, ROLE_ROAMER });
+
     if (has_current) {
         btns.push_back({
             BTN_TOGGLE_CURRENT,
             740,
             344,
-            214,
+            140,
             34,
-            current_selected ? L"Keluarkan dari Batch" : L"Tambahkan ke Batch",
+            current_selected ? L"Hapus Batch" : L"+ Batch Patch",
             false,
             current_selected,
-            !current_selected
+            !current_selected,
+            false,
+            false,
+            false,
+            false,
+            -1
+        });
+        std::wstring grp_btn_label = current_group_count > 0
+            ? (L"Grup (" + std::to_wstring(current_group_count) + L")  v")
+            : L"Grup Role  v";
+        btns.push_back({
+            BTN_ADD_TO_GROUP,
+            886,
+            344,
+            122,
+            34,
+            grp_btn_label,
+            false,
+            false,
+            false,
+            true,
+            false,
+            false,
+            false,
+            -1
+        });
+        btns.push_back({
+            BTN_CONVERT_IOS,
+            1014,
+            344,
+            112,
+            34,
+            L"Convert iOS  v",
+            false,
+            false,
+            false,
+            false,
+            true,
+            false,
+            false,
+            -1
         });
     }
     if (has_search) {
         btns.push_back({
             BTN_CLEAR_SEARCH,
-            kSearchBoxX + kSearchBoxW - 26,
+            kSearchBoxX + kSearchBoxW - 24,
             kSearchBoxY + 2,
-            24,
+            22,
             kSearchBoxH - 4,
             L"X",
             false,
             true,
-            false
+            false,
+            false,
+            false,
+            false,
+            false,
+            -1
         });
     }
     return btns;
@@ -544,6 +737,120 @@ static void SaveQueueToDiskLocked() {
     WriteUtf8File(gloss_dir + L"\\queue.json", oss.str());
 }
 
+static std::vector<std::string> ExtractJsonStringArray(const std::string& content, const std::string& key, size_t start_from = 0) {
+    std::vector<std::string> out;
+    std::string needle = "\"" + key + "\"";
+    size_t pos = start_from;
+    while (pos < content.size()) {
+        size_t found = content.find(needle, pos);
+        if (found == std::string::npos) return out;
+        size_t p = found + needle.size();
+        while (p < content.size() && (content[p] == ' ' || content[p] == '\t' || content[p] == '\r' || content[p] == '\n')) p++;
+        if (p < content.size() && content[p] == ':') {
+            p++;
+            while (p < content.size() && (content[p] == ' ' || content[p] == '\t' || content[p] == '\r' || content[p] == '\n')) p++;
+            if (p < content.size() && content[p] == '[') {
+                p++;
+                while (p < content.size()) {
+                    while (p < content.size() && (content[p] == ' ' || content[p] == '\t' || content[p] == '\r' || content[p] == '\n' || content[p] == ',')) p++;
+                    if (p >= content.size() || content[p] == ']') break;
+                    if (content[p] == '"') {
+                        p++;
+                        std::string val;
+                        while (p < content.size() && content[p] != '"') {
+                            if (content[p] == '\\' && p + 1 < content.size()) {
+                                p++;
+                                val.push_back(content[p]);
+                            } else {
+                                val.push_back(content[p]);
+                            }
+                            p++;
+                        }
+                        if (p < content.size() && content[p] == '"') p++;
+                        if (!val.empty()) out.push_back(val);
+                    } else {
+                        while (p < content.size() && content[p] != ',' && content[p] != ']') p++;
+                    }
+                }
+                return out;
+            }
+        }
+        pos = found + needle.size();
+    }
+    return out;
+}
+
+static std::array<std::set<std::string>, ROLE_COUNT> LoadGroupsFromDisk(bool& groups_file_present) {
+    std::array<std::set<std::string>, ROLE_COUNT> by_role;
+    std::wstring groups_path = GetWorkDir() + L"\\glossary\\groups.json";
+    std::string content;
+    groups_file_present = ReadUtf8File(groups_path, content);
+    if (!groups_file_present) return by_role;
+
+    size_t search_start = 0;
+    size_t grp_key = content.find("\"groups\"");
+    if (grp_key != std::string::npos) {
+        size_t brace = content.find('{', grp_key + 8);
+        if (brace != std::string::npos) search_start = brace;
+    }
+
+    for (int r = 0; r < ROLE_COUNT; ++r) {
+        auto ids = ExtractJsonStringArray(content, kRoleGroups[r].id, search_start);
+        for (const auto& pid : ids) {
+            by_role[r].insert(pid);
+        }
+    }
+    return by_role;
+}
+
+static void SaveGroupsToDiskLocked() {
+    std::wstring gloss_dir = GetWorkDir() + L"\\glossary";
+    CreateDirectoryW(GetWorkDir().c_str(), NULL);
+    CreateDirectoryW(gloss_dir.c_str(), NULL);
+
+    std::array<std::vector<std::string>, ROLE_COUNT> by_role;
+    for (const auto& item : g_state.glossary) {
+        if (item.group_mask == 0) continue;
+        std::string pid_utf8 = WideToUtf8(item.pack_id);
+        for (int r = 0; r < ROLE_COUNT; ++r) {
+            if (item.group_mask & (1u << r)) {
+                by_role[r].push_back(pid_utf8);
+            }
+        }
+    }
+    for (int r = 0; r < ROLE_COUNT; ++r) {
+        std::sort(by_role[r].begin(), by_role[r].end());
+    }
+
+    std::ostringstream oss;
+    oss << "{\n  \"schema_version\": 1,\n  \"groups\": {\n";
+    for (int r = 0; r < ROLE_COUNT; ++r) {
+        oss << "    \"" << kRoleGroups[r].id << "\": [";
+        for (size_t i = 0; i < by_role[r].size(); ++i) {
+            if (i == 0) oss << "\n";
+            oss << "      \"" << JsonEscape(by_role[r][i]) << "\"";
+            if (i + 1 < by_role[r].size()) oss << ",";
+            oss << "\n";
+        }
+        if (!by_role[r].empty()) oss << "    ";
+        oss << "]";
+        if (r + 1 < ROLE_COUNT) oss << ",";
+        oss << "\n";
+    }
+    oss << "  }\n}\n";
+
+    std::wstring target = gloss_dir + L"\\groups.json";
+    std::wstring tmp = gloss_dir + L"\\groups.json.tmp";
+    if (WriteUtf8File(tmp, oss.str())) {
+        if (!MoveFileExW(tmp.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+            WriteUtf8File(target, oss.str());
+            DeleteFileW(tmp.c_str());
+        }
+    } else {
+        WriteUtf8File(target, oss.str());
+    }
+}
+
 static void ReloadGlossaryFromDisk() {
     ClearPreviewCache();
     std::wstring gloss_root = GetWorkDir() + L"\\glossary";
@@ -552,6 +859,9 @@ static void ReloadGlossaryFromDisk() {
 
     bool has_queue_file = false;
     std::set<std::string> queued_ids = LoadQueueFromDisk(has_queue_file);
+
+    bool has_groups_file = false;
+    auto groups_from_disk = LoadGroupsFromDisk(has_groups_file);
 
     std::string content;
     if (ReadUtf8File(index_path, content)) {
@@ -615,7 +925,22 @@ static void ReloadGlossaryFromDisk() {
                     item.version = Utf8ToWide(ExtractJsonField(obj, "version"));
                     item.asset_count = Utf8ToWide(ExtractJsonField(obj, "asset_count"));
                     item.total_bytes = Utf8ToWide(ExtractJsonField(obj, "total_bytes"));
-                    item.search_blob = ToLowerWide(item.hero + L" " + item.skin + L" " + item.pack_id + L" " + item.name);
+
+                    item.group_mask = 0;
+                    if (has_groups_file) {
+                        for (int r = 0; r < ROLE_COUNT; ++r) {
+                            if (groups_from_disk[r].count(pid) > 0) {
+                                item.group_mask |= (1u << r);
+                            }
+                        }
+                    } else {
+                        auto inline_groups = ExtractJsonStringArray(obj, "groups");
+                        for (const auto& gstr : inline_groups) {
+                            int r = RoleIndexFromId(gstr);
+                            if (r >= 0) item.group_mask |= (1u << r);
+                        }
+                    }
+                    RebuildItemSearchBlob(item);
 
                     std::string prev_rel = ExtractJsonField(obj, "preview_relpath");
                     if (prev_rel.empty()) {
@@ -929,6 +1254,414 @@ static void UploadFolderToGlossary(HWND hwnd) {
     }
 }
 
+static std::wstring PromptSaveIosZip(HWND hwnd, const std::wstring& default_filename) {
+    std::wstring ios_dir = GetWorkDir() + L"\\ios_exports";
+    CreateDirectoryW(GetWorkDir().c_str(), NULL);
+    CreateDirectoryW(ios_dir.c_str(), NULL);
+
+    wchar_t file_buf[MAX_PATH] = { 0 };
+    std::wstring safe_name;
+    for (wchar_t ch : default_filename) {
+        if (ch == L'\\' || ch == L'/' || ch == L':' || ch == L'*' || ch == L'?' ||
+            ch == L'"' || ch == L'<' || ch == L'>' || ch == L'|') {
+            safe_name.push_back(L'_');
+        } else {
+            safe_name.push_back(ch);
+        }
+    }
+    wcsncpy(file_buf, safe_name.c_str(), MAX_PATH - 1);
+
+    OPENFILENAMEW ofn = { sizeof(ofn) };
+    ofn.hwndOwner = hwnd;
+    ofn.lpstrFilter = L"iOS Skin Pack ZIP (*.zip)\0*.zip\0All Files (*.*)\0*.*\0";
+    ofn.lpstrFile = file_buf;
+    ofn.nMaxFile = MAX_PATH;
+    ofn.lpstrInitialDir = ios_dir.c_str();
+    ofn.lpstrDefExt = L"zip";
+    ofn.lpstrTitle = L"Simpan Hasil Auto-Convert iOS (.zip)";
+    ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
+    if (GetSaveFileNameW(&ofn)) {
+        return std::wstring(file_buf);
+    }
+    return L"";
+}
+
+static void LaunchConvertIosSingle(HWND hwnd, const std::wstring& pack_id) {
+    if (pack_id.empty()) {
+        AppendLog(L"[ERR] Pilih skin terlebih dahulu untuk di-convert ke iOS.");
+        return;
+    }
+    std::wstring out_zip = PromptSaveIosZip(hwnd, pack_id + L"_ios.zip");
+    if (out_zip.empty()) return;
+    AppendLog(L"[INFO] Memulai Auto-Convert Android -> iOS untuk " + pack_id + L"...");
+    RunWorkerCommandAsync(L"convert-ios --pack-id \"" + pack_id + L"\" --out \"" + out_zip + L"\"", false);
+}
+
+static void LaunchConvertIosSelected(HWND hwnd) {
+    int count = 0;
+    {
+        std::lock_guard<std::mutex> lock(g_state.mtx);
+        SaveQueueToDiskLocked();
+        count = CountQueuedLocked();
+    }
+    if (count <= 0) {
+        AppendLog(L"[ERR] Belum ada skin yang dicentang untuk Batch Convert iOS.");
+        return;
+    }
+    std::wstring out_zip = PromptSaveIosZip(hwnd, L"batch_" + std::to_wstring(count) + L"_skins_ios.zip");
+    if (out_zip.empty()) return;
+    AppendLog(L"[INFO] Memulai Auto-Convert iOS untuk " + std::to_wstring(count) + L" skin terpilih...");
+    RunWorkerCommandAsync(L"convert-ios --selected --allow-override --out \"" + out_zip + L"\"", false);
+}
+
+static void LaunchConvertIosGroup(HWND hwnd, int role_idx) {
+    if (role_idx < 0 || role_idx >= ROLE_COUNT) return;
+    int count = 0;
+    {
+        std::lock_guard<std::mutex> lock(g_state.mtx);
+        SaveGroupsToDiskLocked();
+        count = CountGroupsLocked()[role_idx];
+    }
+    if (count <= 0) {
+        AppendLog(L"[ERR] Grup " + std::wstring(kRoleGroups[role_idx].label) + L" masih kosong.");
+        return;
+    }
+    std::wstring role_id_w = Utf8ToWide(kRoleGroups[role_idx].id);
+    std::wstring out_zip = PromptSaveIosZip(hwnd, role_id_w + L"_ios.zip");
+    if (out_zip.empty()) return;
+    AppendLog(L"[INFO] Memulai Auto-Convert iOS grup " + std::wstring(kRoleGroups[role_idx].label) +
+              L" (" + std::to_wstring(count) + L" skin)...");
+    RunWorkerCommandAsync(L"convert-ios --group " + role_id_w + L" --allow-override --out \"" + out_zip + L"\"", false);
+}
+
+static void ShowConvertIosMenu(HWND hwnd, int clientX, int clientY) {
+    bool has_focus = false;
+    std::wstring focus_pack_id;
+    std::wstring focus_label;
+    int queued_count = 0;
+    std::array<int, ROLE_COUNT> group_counts = { 0, 0, 0, 0, 0 };
+    {
+        std::lock_guard<std::mutex> lock(g_state.mtx);
+        queued_count = CountQueuedLocked();
+        group_counts = CountGroupsLocked();
+        if (g_state.selected_glossary_idx >= 0 && g_state.selected_glossary_idx < (int)g_state.glossary.size()) {
+            const auto& cur = g_state.glossary[g_state.selected_glossary_idx];
+            has_focus = true;
+            focus_pack_id = cur.pack_id;
+            focus_label = cur.hero + L" - " + cur.skin;
+        }
+    }
+
+    HMENU hMenu = CreatePopupMenu();
+    if (!hMenu) return;
+
+    AppendMenuW(hMenu, MF_STRING | MF_DISABLED | MF_GRAYED, 0, L"Auto-Convert Android -> iPhone / iOS (.zip)");
+    if (has_focus) {
+        std::wstring one_lbl = L"Convert Skin Ini: " + focus_label;
+        if (one_lbl.size() > 48) one_lbl = one_lbl.substr(0, 45) + L"...";
+        AppendMenuW(hMenu, MF_STRING, CMD_CONVERT_IOS_ONE, one_lbl.c_str());
+    }
+    std::wstring batch_lbl = L"Convert Batch Terpilih (" + std::to_wstring(queued_count) + L" skin) -> iOS";
+    AppendMenuW(hMenu, MF_STRING | (queued_count == 0 ? (MF_DISABLED | MF_GRAYED) : 0), CMD_CONVERT_IOS_BATCH, batch_lbl.c_str());
+
+    AppendMenuW(hMenu, MF_SEPARATOR, 0, NULL);
+    HMENU hGrpIos = CreatePopupMenu();
+    for (int r = 0; r < ROLE_COUNT; ++r) {
+        UINT f = MF_STRING | (group_counts[r] == 0 ? (MF_DISABLED | MF_GRAYED) : 0);
+        std::wstring lbl = std::wstring(kRoleGroups[r].label) + L" (" + std::to_wstring(group_counts[r]) + L" skin)";
+        AppendMenuW(hGrpIos, f, CMD_CONVERT_IOS_GROUP_BASE + r, lbl.c_str());
+    }
+    AppendMenuW(hMenu, MF_POPUP, (UINT_PTR)hGrpIos, L"Convert Grup Role -> iOS (.zip)");
+
+    POINT pt = { clientX, clientY };
+    ClientToScreen(hwnd, &pt);
+    SetForegroundWindow(hwnd);
+    UINT cmd = (UINT)TrackPopupMenuEx(
+        hMenu,
+        TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN | TPM_NONOTIFY,
+        pt.x,
+        pt.y,
+        hwnd,
+        NULL
+    );
+    DestroyMenu(hMenu);
+
+    {
+        std::lock_guard<std::mutex> lock(g_state.mtx);
+        g_state.hovered_btn = BTN_NONE;
+    }
+
+    if (cmd == CMD_CONVERT_IOS_ONE) {
+        LaunchConvertIosSingle(hwnd, focus_pack_id);
+    } else if (cmd == CMD_CONVERT_IOS_BATCH) {
+        LaunchConvertIosSelected(hwnd);
+    } else if (cmd >= CMD_CONVERT_IOS_GROUP_BASE && cmd < CMD_CONVERT_IOS_GROUP_BASE + ROLE_COUNT) {
+        LaunchConvertIosGroup(hwnd, (int)(cmd - CMD_CONVERT_IOS_GROUP_BASE));
+    }
+    InvalidateRect(hwnd, NULL, FALSE);
+}
+
+static void ShowGroupMenu(HWND hwnd, int clientX, int clientY, bool include_row_actions) {
+    bool has_focus = false;
+    std::wstring focus_pack_id;
+    std::wstring focus_label;
+    unsigned int focus_mask = 0;
+    bool focus_selected = false;
+    int queued_count = 0;
+    int total_glossary = 0;
+    int active_filter = -1;
+    std::array<int, ROLE_COUNT> group_counts = { 0, 0, 0, 0, 0 };
+    {
+        std::lock_guard<std::mutex> lock(g_state.mtx);
+        total_glossary = (int)g_state.glossary.size();
+        queued_count = CountQueuedLocked();
+        group_counts = CountGroupsLocked();
+        active_filter = g_state.active_group_filter;
+        if (g_state.selected_glossary_idx >= 0 && g_state.selected_glossary_idx < total_glossary) {
+            const auto& cur = g_state.glossary[g_state.selected_glossary_idx];
+            has_focus = true;
+            focus_pack_id = cur.pack_id;
+            focus_label = cur.hero + L" - " + cur.skin;
+            focus_mask = cur.group_mask;
+            focus_selected = cur.selected;
+        }
+    }
+
+    HMENU hMenu = CreatePopupMenu();
+    if (!hMenu) return;
+
+    if (has_focus) {
+        std::wstring hdr = L"Atur Grup: " + focus_label;
+        if (hdr.size() > 44) hdr = hdr.substr(0, 41) + L"...";
+        AppendMenuW(hMenu, MF_STRING | MF_DISABLED | MF_GRAYED, 0, hdr.c_str());
+        for (int r = 0; r < ROLE_COUNT; ++r) {
+            UINT flags = MF_STRING | ((focus_mask & (1u << r)) ? MF_CHECKED : MF_UNCHECKED);
+            AppendMenuW(hMenu, flags, CMD_TOGGLE_FOCUS_BASE + r, kRoleGroups[r].label);
+        }
+        UINT clear_flags = MF_STRING | (focus_mask == 0 ? (MF_DISABLED | MF_GRAYED) : 0);
+        AppendMenuW(hMenu, clear_flags, CMD_CLEAR_FOCUS_GROUPS, L"Hapus Skin Ini dari Semua Grup");
+    } else {
+        AppendMenuW(hMenu, MF_STRING | MF_DISABLED | MF_GRAYED, 0, L"Pilih skin terlebih dahulu untuk atur grup");
+    }
+
+    if (include_row_actions && has_focus) {
+        AppendMenuW(hMenu, MF_SEPARATOR, 0, NULL);
+        AppendMenuW(
+            hMenu,
+            MF_STRING,
+            CMD_ROW_TOGGLE_BATCH,
+            focus_selected ? L"Keluarkan dari Batch Patch" : L"Tambahkan ke Batch Patch"
+        );
+        AppendMenuW(hMenu, MF_STRING, CMD_ROW_INSTALL_ONE, L"Install 1 Skin Ini");
+        AppendMenuW(hMenu, MF_STRING, CMD_CONVERT_IOS_ONE, L"Auto-Convert Skin Ini -> iOS (.zip)");
+    }
+
+    if (queued_count > 0) {
+        AppendMenuW(hMenu, MF_SEPARATOR, 0, NULL);
+        HMENU hAddBatch = CreatePopupMenu();
+        HMENU hRemBatch = CreatePopupMenu();
+        for (int r = 0; r < ROLE_COUNT; ++r) {
+            AppendMenuW(hAddBatch, MF_STRING, CMD_ADD_SELECTED_BASE + r, kRoleGroups[r].label);
+            AppendMenuW(hRemBatch, MF_STRING, CMD_REMOVE_SELECTED_BASE + r, kRoleGroups[r].label);
+        }
+        AppendMenuW(hRemBatch, MF_SEPARATOR, 0, NULL);
+        AppendMenuW(hRemBatch, MF_STRING, CMD_CLEAR_SELECTED_GROUPS, L"Semua Grup");
+
+        std::wstring add_lbl = L"Tambahkan " + std::to_wstring(queued_count) + L" Skin Terpilih ke Grup";
+        std::wstring rem_lbl = L"Keluarkan " + std::to_wstring(queued_count) + L" Skin Terpilih dari Grup";
+        AppendMenuW(hMenu, MF_POPUP, (UINT_PTR)hAddBatch, add_lbl.c_str());
+        AppendMenuW(hMenu, MF_POPUP, (UINT_PTR)hRemBatch, rem_lbl.c_str());
+    }
+
+    if (!include_row_actions) {
+        AppendMenuW(hMenu, MF_SEPARATOR, 0, NULL);
+
+        HMENU hSelectGrp = CreatePopupMenu();
+        for (int r = 0; r < ROLE_COUNT; ++r) {
+            UINT f = MF_STRING | (group_counts[r] == 0 ? (MF_DISABLED | MF_GRAYED) : 0);
+            std::wstring lbl = std::wstring(kRoleGroups[r].label) + L" (" + std::to_wstring(group_counts[r]) + L")";
+            AppendMenuW(hSelectGrp, f, CMD_SELECT_GROUP_BASE + r, lbl.c_str());
+        }
+        AppendMenuW(hMenu, MF_POPUP, (UINT_PTR)hSelectGrp, L"Pilih Semua Skin di Grup untuk Batch");
+
+        HMENU hFilterGrp = CreatePopupMenu();
+        std::wstring all_lbl = L"Semua Skin (" + std::to_wstring(total_glossary) + L")";
+        AppendMenuW(hFilterGrp, MF_STRING | (active_filter == -1 ? MF_CHECKED : MF_UNCHECKED), CMD_FILTER_ALL, all_lbl.c_str());
+        AppendMenuW(hFilterGrp, MF_SEPARATOR, 0, NULL);
+        for (int r = 0; r < ROLE_COUNT; ++r) {
+            std::wstring lbl = std::wstring(kRoleGroups[r].label) + L" (" + std::to_wstring(group_counts[r]) + L")";
+            AppendMenuW(
+                hFilterGrp,
+                MF_STRING | (active_filter == r ? MF_CHECKED : MF_UNCHECKED),
+                CMD_FILTER_GROUP_BASE + r,
+                lbl.c_str()
+            );
+        }
+        AppendMenuW(hMenu, MF_POPUP, (UINT_PTR)hFilterGrp, L"Filter Tampilan Grup");
+
+        AppendMenuW(hMenu, MF_SEPARATOR, 0, NULL);
+        AppendMenuW(hMenu, MF_STRING, CMD_AUTO_ASSIGN_GROUPS, L"Auto-Grup Semua Hero (Role MLBB)");
+        AppendMenuW(hMenu, MF_STRING, CMD_AUTO_ASSIGN_GROUPS_FORCE, L"Auto-Grup Ulang Semua (Timpa Manual)");
+
+        HMENU hIosGrp = CreatePopupMenu();
+        for (int r = 0; r < ROLE_COUNT; ++r) {
+            UINT f = MF_STRING | (group_counts[r] == 0 ? (MF_DISABLED | MF_GRAYED) : 0);
+            std::wstring lbl = std::wstring(kRoleGroups[r].label) + L" (" + std::to_wstring(group_counts[r]) + L")";
+            AppendMenuW(hIosGrp, f, CMD_CONVERT_IOS_GROUP_BASE + r, lbl.c_str());
+        }
+        AppendMenuW(hMenu, MF_POPUP, (UINT_PTR)hIosGrp, L"Auto-Convert Grup -> iOS (.zip)");
+    }
+
+    POINT pt = { clientX, clientY };
+    ClientToScreen(hwnd, &pt);
+    SetForegroundWindow(hwnd);
+    UINT cmd = (UINT)TrackPopupMenuEx(
+        hMenu,
+        TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN | TPM_NONOTIFY,
+        pt.x,
+        pt.y,
+        hwnd,
+        NULL
+    );
+    DestroyMenu(hMenu);
+
+    {
+        std::lock_guard<std::mutex> lock(g_state.mtx);
+        g_state.hovered_btn = BTN_NONE;
+    }
+
+    if (cmd == 0) {
+        InvalidateRect(hwnd, NULL, FALSE);
+        return;
+    }
+
+    std::wstring log_msg;
+    std::wstring install_pid;
+    {
+        std::lock_guard<std::mutex> lock(g_state.mtx);
+        auto findByPackId = [&]() -> GlossaryItem* {
+            for (auto& it : g_state.glossary) {
+                if (it.pack_id == focus_pack_id) return &it;
+            }
+            return nullptr;
+        };
+
+        if (cmd >= CMD_TOGGLE_FOCUS_BASE && cmd < CMD_TOGGLE_FOCUS_BASE + ROLE_COUNT) {
+            int r = (int)(cmd - CMD_TOGGLE_FOCUS_BASE);
+            if (auto* item = findByPackId()) {
+                bool added = (item->group_mask & (1u << r)) == 0;
+                item->group_mask ^= (1u << r);
+                RebuildItemSearchBlob(*item);
+                SaveGroupsToDiskLocked();
+                RebuildFilterLocked();
+                log_msg = L"[OK] " + item->hero + L" - " + item->skin +
+                          (added ? L" ditambahkan ke grup " : L" dikeluarkan dari grup ") +
+                          kRoleGroups[r].label + L".";
+            }
+        } else if (cmd == CMD_CLEAR_FOCUS_GROUPS) {
+            if (auto* item = findByPackId()) {
+                item->group_mask = 0;
+                RebuildItemSearchBlob(*item);
+                SaveGroupsToDiskLocked();
+                RebuildFilterLocked();
+                log_msg = L"[OK] " + item->hero + L" - " + item->skin + L" dihapus dari semua grup role.";
+            }
+        } else if (cmd >= CMD_ADD_SELECTED_BASE && cmd < CMD_ADD_SELECTED_BASE + ROLE_COUNT) {
+            int r = (int)(cmd - CMD_ADD_SELECTED_BASE);
+            int affected = 0;
+            for (auto& item : g_state.glossary) {
+                if (item.selected) {
+                    item.group_mask |= (1u << r);
+                    RebuildItemSearchBlob(item);
+                    affected++;
+                }
+            }
+            SaveGroupsToDiskLocked();
+            RebuildFilterLocked();
+            log_msg = L"[OK] " + std::to_wstring(affected) + L" skin terpilih ditambahkan ke grup " +
+                      kRoleGroups[r].label + L".";
+        } else if (cmd >= CMD_REMOVE_SELECTED_BASE && cmd < CMD_REMOVE_SELECTED_BASE + ROLE_COUNT) {
+            int r = (int)(cmd - CMD_REMOVE_SELECTED_BASE);
+            int affected = 0;
+            for (auto& item : g_state.glossary) {
+                if (item.selected && (item.group_mask & (1u << r))) {
+                    item.group_mask &= ~(1u << r);
+                    RebuildItemSearchBlob(item);
+                    affected++;
+                }
+            }
+            SaveGroupsToDiskLocked();
+            RebuildFilterLocked();
+            log_msg = L"[OK] " + std::to_wstring(affected) + L" skin terpilih dikeluarkan dari grup " +
+                      kRoleGroups[r].label + L".";
+        } else if (cmd == CMD_CLEAR_SELECTED_GROUPS) {
+            int affected = 0;
+            for (auto& item : g_state.glossary) {
+                if (item.selected && item.group_mask != 0) {
+                    item.group_mask = 0;
+                    RebuildItemSearchBlob(item);
+                    affected++;
+                }
+            }
+            SaveGroupsToDiskLocked();
+            RebuildFilterLocked();
+            log_msg = L"[OK] " + std::to_wstring(affected) + L" skin terpilih dihapus dari semua grup role.";
+        } else if (cmd >= CMD_SELECT_GROUP_BASE && cmd < CMD_SELECT_GROUP_BASE + ROLE_COUNT) {
+            int r = (int)(cmd - CMD_SELECT_GROUP_BASE);
+            int count = 0;
+            for (auto& item : g_state.glossary) {
+                if (item.group_mask & (1u << r)) {
+                    item.selected = true;
+                    count++;
+                }
+            }
+            SaveQueueToDiskLocked();
+            log_msg = L"[OK] Memilih " + std::to_wstring(count) + L" skin dari grup " +
+                      kRoleGroups[r].label + L" untuk Batch Patch.";
+        } else if (cmd == CMD_FILTER_ALL) {
+            g_state.active_group_filter = -1;
+            g_state.scroll_offset = 0;
+            RebuildFilterLocked();
+            log_msg = L"[INFO] Menampilkan semua skin.";
+        } else if (cmd >= CMD_FILTER_GROUP_BASE && cmd < CMD_FILTER_GROUP_BASE + ROLE_COUNT) {
+            int r = (int)(cmd - CMD_FILTER_GROUP_BASE);
+            g_state.active_group_filter = r;
+            g_state.scroll_offset = 0;
+            RebuildFilterLocked();
+            log_msg = L"[INFO] Filter grup aktif: " + std::wstring(kRoleGroups[r].label) + L".";
+        } else if (cmd == CMD_ROW_TOGGLE_BATCH) {
+            if (auto* item = findByPackId()) {
+                item->selected = !item->selected;
+                SaveQueueToDiskLocked();
+                log_msg = L"[INFO] " + item->hero + L" - " + item->skin +
+                          (item->selected ? L" ditambahkan ke Batch Patch." : L" dikeluarkan dari Batch Patch.");
+            }
+        } else if (cmd == CMD_ROW_INSTALL_ONE) {
+            install_pid = focus_pack_id;
+        }
+    }
+
+    if (!log_msg.empty()) AppendLog(log_msg);
+    if (!install_pid.empty()) {
+        RunWorkerCommandAsync(L"install --pack-id \"" + install_pid + L"\"", false);
+    } else if (cmd == CMD_AUTO_ASSIGN_GROUPS) {
+        {
+            std::lock_guard<std::mutex> lock(g_state.mtx);
+            SaveGroupsToDiskLocked();
+        }
+        AppendLog(L"[INFO] Menjalankan Auto-Grup Role MLBB untuk semua skin...");
+        RunWorkerCommandAsync(L"glossary group auto", true);
+    } else if (cmd == CMD_AUTO_ASSIGN_GROUPS_FORCE) {
+        AppendLog(L"[INFO] Menjalankan Auto-Grup ulang (timpa) untuk semua skin...");
+        RunWorkerCommandAsync(L"glossary group auto --overwrite", true);
+    } else if (cmd == CMD_CONVERT_IOS_ONE) {
+        LaunchConvertIosSingle(hwnd, focus_pack_id);
+    } else if (cmd >= CMD_CONVERT_IOS_GROUP_BASE && cmd < CMD_CONVERT_IOS_GROUP_BASE + ROLE_COUNT) {
+        LaunchConvertIosGroup(hwnd, (int)(cmd - CMD_CONVERT_IOS_GROUP_BASE));
+    }
+    InvalidateRect(hwnd, NULL, FALSE);
+}
+
 static std::unique_ptr<Gdiplus::Font> CreateFallbackFont(
     const std::vector<const wchar_t*>& families,
     float sizePt,
@@ -1012,6 +1745,10 @@ static void DrawUI(HDC hdc, int clientW, int clientH) {
     Gdiplus::SolidBrush greenBgBrush(Theme::AccentGreenBg);
     Gdiplus::SolidBrush redBrush(Theme::AccentRed);
     Gdiplus::SolidBrush redBgBrush(Theme::AccentRedBg);
+    Gdiplus::SolidBrush blueBrush(Theme::AccentBlue);
+    Gdiplus::SolidBrush blueBgBrush(Theme::AccentBlueBg);
+    Gdiplus::SolidBrush purpleBrush(Theme::AccentPurple);
+    Gdiplus::SolidBrush purpleBgBrush(Theme::AccentPurpleBg);
     Gdiplus::SolidBrush trackBrush(Theme::ScrollTrack);
     Gdiplus::SolidBrush thumbBrush(Theme::ScrollThumb);
 
@@ -1020,6 +1757,8 @@ static void DrawUI(HDC hdc, int clientW, int clientH) {
     Gdiplus::Pen whitePen(Theme::PrimaryWhite, 1.0f);
     Gdiplus::Pen greenPen(Theme::AccentGreen, 1.2f);
     Gdiplus::Pen redPen(Theme::AccentRed, 1.2f);
+    Gdiplus::Pen bluePen(Theme::AccentBlue, 1.2f);
+    Gdiplus::Pen purplePen(Theme::AccentPurple, 1.2f);
     Gdiplus::Pen checkPen(Theme::PrimaryBlack, 2.0f);
 
     const std::vector<const wchar_t*> sansFallbacks = {
@@ -1053,7 +1792,7 @@ static void DrawUI(HDC hdc, int clientW, int clientH) {
     int drawH = (std::max)(clientH, g_state.height);
     g.FillRectangle(&bgBrush, 0, 0, drawW, drawH);
     g.DrawLine(&borderPen, 0, 38, drawW, 38);
-    g.DrawString(L"MLBB Android Skin Patcher  |  Skin Glossary, Preview & Batch Engine v0.3.1",
+    g.DrawString(L"MLBB Android Skin Patcher  |  Skin Glossary, Role Groups & Batch Engine v0.4.0",
                  -1, fontTitle.get(), Gdiplus::PointF(20.0f, 10.0f), &whiteBrush);
 
     std::vector<GlossaryItem> visible_items;
@@ -1063,6 +1802,8 @@ static void DrawUI(HDC hdc, int clientW, int clientH) {
     int total_glossary = 0;
     int total_filtered = 0;
     int scroll_offset = 0;
+    int active_group_filter = -1;
+    std::array<int, ROLE_COUNT> group_counts = { 0, 0, 0, 0, 0 };
     std::wstring search_query;
     std::wstring status_text;
     Gdiplus::Color status_col;
@@ -1076,6 +1817,8 @@ static void DrawUI(HDC hdc, int clientW, int clientH) {
         total_filtered = (int)g_state.filtered_indices.size();
         selected_idx = g_state.selected_glossary_idx;
         scroll_offset = g_state.scroll_offset;
+        active_group_filter = g_state.active_group_filter;
+        group_counts = CountGroupsLocked();
         search_query = g_state.search_query;
         status_text = g_state.status_text;
         status_col = g_state.status_color;
@@ -1095,12 +1838,47 @@ static void DrawUI(HDC hdc, int clientW, int clientH) {
     }
 
     bool current_selected = has_current ? focused_item.selected : false;
+    int current_group_count = has_current ? CountItemGroups(focused_item.group_mask) : 0;
     bool has_search = !search_query.empty();
-    auto all_buttons = GetButtons(queued_count, has_current, current_selected, has_search);
+    auto all_buttons = GetButtons(
+        queued_count,
+        has_current,
+        current_selected,
+        current_group_count,
+        has_search,
+        active_group_filter,
+        group_counts
+    );
 
     auto drawOneButton = [&](const RectButton& btn) {
         bool is_hover = (hovered == btn.id);
         Gdiplus::RectF btnRect((float)btn.x, (float)btn.y, (float)btn.w, (float)btn.h);
+        if (btn.is_filter_tab) {
+            if (btn.tab_active) {
+                if (btn.role_idx >= 0 && btn.role_idx < ROLE_COUNT) {
+                    Gdiplus::SolidBrush rBg(kRoleGroups[btn.role_idx].bg);
+                    Gdiplus::SolidBrush rFg(kRoleGroups[btn.role_idx].accent);
+                    Gdiplus::Pen rPen(kRoleGroups[btn.role_idx].accent, 1.2f);
+                    g.FillRectangle(&rBg, btn.x, btn.y, btn.w, btn.h);
+                    g.DrawRectangle(&rPen, btn.x, btn.y, btn.w, btn.h);
+                    g.DrawString(btn.label.c_str(), -1, fontSmall.get(), btnRect, &sfCenter, &rFg);
+                } else {
+                    g.FillRectangle(&selectedBrush, btn.x, btn.y, btn.w, btn.h);
+                    g.DrawRectangle(&whitePen, btn.x, btn.y, btn.w, btn.h);
+                    g.DrawString(btn.label.c_str(), -1, fontSmall.get(), btnRect, &sfCenter, &whiteBrush);
+                }
+            } else {
+                g.FillRectangle(is_hover ? &hoverBrush : &cardBrush, btn.x, btn.y, btn.w, btn.h);
+                g.DrawRectangle(is_hover ? &hoverPen : &borderPen, btn.x, btn.y, btn.w, btn.h);
+                if (btn.role_idx >= 0 && btn.role_idx < ROLE_COUNT && group_counts[btn.role_idx] > 0) {
+                    Gdiplus::SolidBrush rFg(kRoleGroups[btn.role_idx].accent);
+                    g.DrawString(btn.label.c_str(), -1, fontSmall.get(), btnRect, &sfCenter, &rFg);
+                } else {
+                    g.DrawString(btn.label.c_str(), -1, fontSmall.get(), btnRect, &sfCenter, is_hover ? &whiteBrush : &mutedBrush);
+                }
+            }
+            return;
+        }
         if (btn.primary) {
             Gdiplus::SolidBrush primBg(is_hover ? Gdiplus::Color(0xFF, 0xDC, 0xDC, 0xDC) : Theme::PrimaryWhite);
             g.FillRectangle(&primBg, btn.x, btn.y, btn.w, btn.h);
@@ -1109,6 +1887,14 @@ static void DrawUI(HDC hdc, int clientW, int clientH) {
             g.FillRectangle(is_hover ? &hoverBrush : &greenBgBrush, btn.x, btn.y, btn.w, btn.h);
             g.DrawRectangle(&greenPen, btn.x, btn.y, btn.w, btn.h);
             g.DrawString(btn.label.c_str(), -1, fontLabel.get(), btnRect, &sfCenter, &greenBrush);
+        } else if (btn.accent_blue) {
+            g.FillRectangle(is_hover ? &hoverBrush : &blueBgBrush, btn.x, btn.y, btn.w, btn.h);
+            g.DrawRectangle(&bluePen, btn.x, btn.y, btn.w, btn.h);
+            g.DrawString(btn.label.c_str(), -1, fontLabel.get(), btnRect, &sfCenter, &blueBrush);
+        } else if (btn.accent_purple) {
+            g.FillRectangle(is_hover ? &hoverBrush : &purpleBgBrush, btn.x, btn.y, btn.w, btn.h);
+            g.DrawRectangle(&purplePen, btn.x, btn.y, btn.w, btn.h);
+            g.DrawString(btn.label.c_str(), -1, fontLabel.get(), btnRect, &sfCenter, &purpleBrush);
         } else if (btn.id == BTN_TOGGLE_CURRENT && btn.danger) {
             g.FillRectangle(is_hover ? &hoverBrush : &redBgBrush, btn.x, btn.y, btn.w, btn.h);
             g.DrawRectangle(&redPen, btn.x, btn.y, btn.w, btn.h);
@@ -1123,7 +1909,7 @@ static void DrawUI(HDC hdc, int clientW, int clientH) {
 
     // Draw top toolbar & window control buttons first
     for (const auto& btn : all_buttons) {
-        if (btn.id != BTN_TOGGLE_CURRENT && btn.id != BTN_CLEAR_SEARCH) {
+        if (!btn.is_filter_tab && btn.id != BTN_TOGGLE_CURRENT && btn.id != BTN_ADD_TO_GROUP && btn.id != BTN_CONVERT_IOS && btn.id != BTN_CLEAR_SEARCH) {
             drawOneButton(btn);
         }
     }
@@ -1133,35 +1919,50 @@ static void DrawUI(HDC hdc, int clientW, int clientH) {
     g.DrawRectangle(&borderPen, 20, 96, 492, 564);
     g.FillRectangle(&cardBrush, 20, 96, 492, 30);
     g.DrawLine(&borderPen, 20, 126, 512, 126);
-    std::wstring gloss_hdr = L"SKIN GLOSSARY (" + std::to_wstring(total_filtered) +
-                             (has_search ? (L"/" + std::to_wstring(total_glossary)) : L"") +
+    bool is_filtered_view = has_search || active_group_filter >= 0;
+    std::wstring role_suffix = (active_group_filter >= 0 && active_group_filter < ROLE_COUNT)
+        ? (L" - " + std::wstring(kRoleGroups[active_group_filter].label))
+        : L"";
+    std::wstring gloss_hdr = L"SKIN GLOSSARY" + role_suffix + L" (" + std::to_wstring(total_filtered) +
+                             (is_filtered_view ? (L"/" + std::to_wstring(total_glossary)) : L"") +
                              L" skin  |  " + std::to_wstring(queued_count) + L" dipilih)";
-    g.DrawString(gloss_hdr.c_str(), -1, fontLabel.get(), Gdiplus::PointF(32.0f, 104.0f), &whiteBrush);
+    g.DrawString(gloss_hdr.c_str(), -1, fontLabel.get(),
+                 Gdiplus::RectF(32.0f, 104.0f, 470.0f, 18.0f), &sfClip, &whiteBrush);
 
-    // Live search bar (X: 28..496, Y: 132..160)
+    // Role Group filter tabs (X: 28..496, Y: 132..156)
+    for (const auto& btn : all_buttons) {
+        if (btn.is_filter_tab) drawOneButton(btn);
+    }
+
+    // Live search bar (X: 28..496, Y: 162..188)
     g.FillRectangle(&cardBrush, kSearchBoxX, kSearchBoxY, kSearchBoxW, kSearchBoxH);
     g.DrawRectangle(has_search ? &hoverPen : &borderPen, kSearchBoxX, kSearchBoxY, kSearchBoxW, kSearchBoxH);
     if (has_search) {
         std::wstring q_disp = L"Filter: " + search_query + L"_";
         g.DrawString(q_disp.c_str(), -1, fontMono.get(),
-                     Gdiplus::RectF((float)kSearchBoxX + 10.0f, (float)kSearchBoxY + 6.0f, (float)kSearchBoxW - 42.0f, 18.0f),
+                     Gdiplus::RectF((float)kSearchBoxX + 10.0f, (float)kSearchBoxY + 5.0f, (float)kSearchBoxW - 40.0f, 18.0f),
                      &sfClip, &whiteBrush);
         for (const auto& btn : all_buttons) {
             if (btn.id == BTN_CLEAR_SEARCH) drawOneButton(btn);
         }
     } else {
-        g.DrawString(L"Ketik untuk cari hero / skin / ID... (PgUp/PgDn/Space)", -1, fontMono.get(),
-                     Gdiplus::RectF((float)kSearchBoxX + 10.0f, (float)kSearchBoxY + 6.0f, (float)kSearchBoxW - 20.0f, 18.0f),
+        g.DrawString(L"Ketik untuk cari hero / skin / grup... (Klik kanan = Grup)", -1, fontMono.get(),
+                     Gdiplus::RectF((float)kSearchBoxX + 10.0f, (float)kSearchBoxY + 5.0f, (float)kSearchBoxW - 20.0f, 18.0f),
                      &sfClip, &mutedBrush);
     }
 
     if (visible_items.empty()) {
         if (total_glossary == 0) {
-            g.DrawString(L"Belum ada skin di glossary.", -1, fontBody.get(), Gdiplus::PointF(34.0f, 182.0f), &mutedBrush);
-            g.DrawString(L"Klik 'Upload .ZIP' atau 'Upload Folder' di atas.", -1, fontBody.get(), Gdiplus::PointF(34.0f, 204.0f), &mutedBrush);
+            g.DrawString(L"Belum ada skin di glossary.", -1, fontBody.get(), Gdiplus::PointF(34.0f, 210.0f), &mutedBrush);
+            g.DrawString(L"Klik 'Upload .ZIP' atau 'Upload Folder' di atas.", -1, fontBody.get(), Gdiplus::PointF(34.0f, 232.0f), &mutedBrush);
+        } else if (active_group_filter >= 0 && active_group_filter < ROLE_COUNT && !has_search) {
+            std::wstring empty_msg = L"Belum ada skin di grup " + std::wstring(kRoleGroups[active_group_filter].label) + L".";
+            g.DrawString(empty_msg.c_str(), -1, fontBody.get(), Gdiplus::PointF(34.0f, 210.0f), &mutedBrush);
+            g.DrawString(L"Buka tab 'Semua', pilih skin lalu klik 'Tambah ke Grup' / klik kanan.", -1, fontBody.get(),
+                         Gdiplus::RectF(34.0f, 232.0f, 456.0f, 40.0f), &sfWrap, &mutedBrush);
         } else {
-            g.DrawString(L"Tidak ada skin yang cocok dengan pencarian.", -1, fontBody.get(), Gdiplus::PointF(34.0f, 182.0f), &mutedBrush);
-            g.DrawString(L"Tekan ESC atau tombol X untuk reset filter.", -1, fontBody.get(), Gdiplus::PointF(34.0f, 204.0f), &mutedBrush);
+            g.DrawString(L"Tidak ada skin yang cocok dengan filter aktif.", -1, fontBody.get(), Gdiplus::PointF(34.0f, 210.0f), &mutedBrush);
+            g.DrawString(L"Tekan ESC atau tombol X untuk reset filter.", -1, fontBody.get(), Gdiplus::PointF(34.0f, 232.0f), &mutedBrush);
         }
     } else {
         for (int row_slot = 0; row_slot < (int)visible_items.size(); ++row_slot) {
@@ -1173,9 +1974,9 @@ static void DrawUI(HDC hdc, int clientW, int clientH) {
             g.FillRectangle(is_focused ? &selectedBrush : &cardBrush, 28, ry, 468, kRowHeight);
             g.DrawRectangle(is_focused ? &whitePen : &borderPen, 28, ry, 468, kRowHeight);
 
-            // Batch checkbox (38, ry+19, 18, 18)
+            // Batch checkbox (38, ry+17, 18, 18)
             int cbx = 38;
-            int cby = ry + 19;
+            int cby = ry + 17;
             if (item.selected) {
                 g.FillRectangle(&greenBrush, cbx, cby, 18, 18);
                 g.DrawLine(&checkPen, cbx + 4, cby + 9, cbx + 8, cby + 13);
@@ -1185,32 +1986,68 @@ static void DrawUI(HDC hdc, int clientW, int clientH) {
                 g.DrawRectangle(&hoverPen, cbx, cby, 18, 18);
             }
 
-            // Row thumbnail (66, ry+4, 34, 48)
-            g.FillRectangle(&previewBgBrush, 66, ry + 4, 34, 48);
-            g.DrawRectangle(&borderPen, 66, ry + 4, 34, 48);
+            // Row thumbnail (64, ry+4, 32, 44)
+            g.FillRectangle(&previewBgBrush, 64, ry + 4, 32, 44);
+            g.DrawRectangle(&borderPen, 64, ry + 4, 32, 44);
             auto thumb = GetCachedPreviewImage(item.preview_abspath);
             if (thumb) {
-                DrawAspectFitImage(g, thumb.get(), 67.0f, (float)ry + 5.0f, 32.0f, 46.0f);
+                DrawAspectFitImage(g, thumb.get(), 65.0f, (float)ry + 5.0f, 30.0f, 42.0f);
             } else {
-                g.DrawString(L"3D", -1, fontSmall.get(), Gdiplus::RectF(66.0f, (float)ry + 4.0f, 34.0f, 48.0f), &sfCenter, &mutedBrush);
+                g.DrawString(L"3D", -1, fontSmall.get(), Gdiplus::RectF(64.0f, (float)ry + 4.0f, 32.0f, 44.0f), &sfCenter, &mutedBrush);
+            }
+
+            // Right-aligned badges (BATCH + Role Group pills)
+            int right_cursor = 488;
+            if (item.selected) {
+                int bw = 56;
+                right_cursor -= bw;
+                g.FillRectangle(&greenBgBrush, right_cursor, ry + 16, bw, 20);
+                g.DrawRectangle(&greenPen, right_cursor, ry + 16, bw, 20);
+                g.DrawString(L"BATCH", -1, fontSmall.get(),
+                             Gdiplus::RectF((float)right_cursor, (float)ry + 16.0f, (float)bw, 20.0f), &sfCenter, &greenBrush);
+                right_cursor -= 5;
+            }
+            if (item.group_mask != 0) {
+                std::vector<int> roles;
+                for (int r = 0; r < ROLE_COUNT; ++r) {
+                    if (item.group_mask & (1u << r)) roles.push_back(r);
+                }
+                int max_pills = item.selected ? 1 : 2;
+                int extra = (int)roles.size() > max_pills ? ((int)roles.size() - max_pills) : 0;
+                if (extra > 0) {
+                    int ew = 28;
+                    right_cursor -= ew;
+                    g.FillRectangle(&cardBrush, right_cursor, ry + 17, ew, 18);
+                    g.DrawRectangle(&hoverPen, right_cursor, ry + 17, ew, 18);
+                    std::wstring elbl = L"+" + std::to_wstring(extra);
+                    g.DrawString(elbl.c_str(), -1, fontSmall.get(),
+                                 Gdiplus::RectF((float)right_cursor, (float)ry + 17.0f, (float)ew, 18.0f), &sfCenter, &lightBrush);
+                    right_cursor -= 4;
+                }
+                int show_count = (std::min)((int)roles.size(), max_pills);
+                for (int idx = show_count - 1; idx >= 0; --idx) {
+                    int r = roles[idx];
+                    int pw = 40;
+                    right_cursor -= pw;
+                    Gdiplus::SolidBrush rBg(kRoleGroups[r].bg);
+                    Gdiplus::SolidBrush rFg(kRoleGroups[r].accent);
+                    Gdiplus::Pen rPen(kRoleGroups[r].accent, 1.0f);
+                    g.FillRectangle(&rBg, right_cursor, ry + 17, pw, 18);
+                    g.DrawRectangle(&rPen, right_cursor, ry + 17, pw, 18);
+                    g.DrawString(kRoleGroups[r].short_label, -1, fontSmall.get(),
+                                 Gdiplus::RectF((float)right_cursor, (float)ry + 17.0f, (float)pw, 18.0f), &sfCenter, &rFg);
+                    right_cursor -= 4;
+                }
             }
 
             // Text info
             std::wstring title = item.hero + L" - " + item.skin;
             std::wstring sub = L"ID: " + item.pack_id + L"  |  " + item.asset_count + L" file";
-            float textW = item.selected ? 298.0f : 374.0f;
+            float textW = (std::max)(80.0f, (float)(right_cursor - 106 - 4));
             g.DrawString(title.c_str(), -1, fontLabel.get(),
-                         Gdiplus::RectF(110.0f, (float)ry + 8.0f, textW, 20.0f), &sfClip, &whiteBrush);
+                         Gdiplus::RectF(106.0f, (float)ry + 6.0f, textW, 20.0f), &sfClip, &whiteBrush);
             g.DrawString(sub.c_str(), -1, fontMono.get(),
-                         Gdiplus::RectF(110.0f, (float)ry + 30.0f, textW, 18.0f), &sfClip, &mutedBrush);
-
-            // Batch badge
-            if (item.selected) {
-                g.FillRectangle(&greenBgBrush, 418, ry + 17, 68, 22);
-                g.DrawRectangle(&greenPen, 418, ry + 17, 68, 22);
-                g.DrawString(L"BATCH", -1, fontSmall.get(),
-                             Gdiplus::RectF(418.0f, (float)ry + 17.0f, 68.0f, 22.0f), &sfCenter, &greenBrush);
-            }
+                         Gdiplus::RectF(106.0f, (float)ry + 28.0f, textW, 18.0f), &sfClip, &mutedBrush);
         }
 
         // Scrollbar when more than kVisibleRows
@@ -1254,31 +2091,59 @@ static void DrawUI(HDC hdc, int clientW, int clientH) {
 
         // Metadata on right side of preview panel (X: 740..1126)
         g.DrawString(focused_item.name.c_str(), -1, fontSub.get(),
-                     Gdiplus::RectF(740.0f, 140.0f, 384.0f, 44.0f), &sfWrap, &whiteBrush);
+                     Gdiplus::RectF(740.0f, 138.0f, 384.0f, 38.0f), &sfWrap, &whiteBrush);
 
-        float my = 192.0f;
+        float my = 182.0f;
         auto drawMeta = [&](const std::wstring& k, const std::wstring& v, Gdiplus::SolidBrush* valBrush) {
             g.DrawString(k.c_str(), -1, fontMono.get(), Gdiplus::PointF(740.0f, my), &mutedBrush);
             g.DrawString(v.c_str(), -1, fontBody.get(), Gdiplus::RectF(832.0f, my - 1.0f, 294.0f, 20.0f), &sfClip, valBrush);
-            my += 24.0f;
+            my += 21.0f;
         };
         drawMeta(L"Hero     :", focused_item.hero, &lightBrush);
         drawMeta(L"Skin     :", focused_item.skin, &lightBrush);
         drawMeta(L"Pack ID  :", focused_item.pack_id, &lightBrush);
         drawMeta(L"Ukuran   :", focused_item.asset_count + L" file  (" + FormatBytesMb(focused_item.total_bytes) + L")  v" + focused_item.version, &lightBrush);
+
+        // Role Group pills row
+        g.DrawString(L"Grup     :", -1, fontMono.get(), Gdiplus::PointF(740.0f, my), &mutedBrush);
+        if (focused_item.group_mask == 0) {
+            g.DrawString(L"Belum masuk grup", -1, fontBody.get(),
+                         Gdiplus::RectF(832.0f, my - 1.0f, 294.0f, 20.0f), &sfClip, &mutedBrush);
+        } else {
+            bool compact = (current_group_count >= 4);
+            int px = 832;
+            int py = (int)my - 1;
+            const int full_widths[ROLE_COUNT] = { 54, 72, 76, 70, 58 };
+            for (int r = 0; r < ROLE_COUNT; ++r) {
+                if ((focused_item.group_mask & (1u << r)) == 0) continue;
+                int pw = compact ? 44 : full_widths[r];
+                const wchar_t* lbl = compact ? kRoleGroups[r].short_label : kRoleGroups[r].label;
+                if (px + pw > 1126) break;
+                Gdiplus::SolidBrush rBg(kRoleGroups[r].bg);
+                Gdiplus::SolidBrush rFg(kRoleGroups[r].accent);
+                Gdiplus::Pen rPen(kRoleGroups[r].accent, 1.0f);
+                g.FillRectangle(&rBg, px, py, pw, 18);
+                g.DrawRectangle(&rPen, px, py, pw, 18);
+                g.DrawString(lbl, -1, fontSmall.get(),
+                             Gdiplus::RectF((float)px, (float)py, (float)pw, 18.0f), &sfCenter, &rFg);
+                px += pw + 5;
+            }
+        }
+        my += 24.0f;
+
         drawMeta(L"Antrean  :",
                  focused_item.selected ? L"DIPILIH UNTUK BATCH PATCH" : L"BELUM DIPILIH",
                  focused_item.selected ? &greenBrush : &mutedBrush);
 
-        g.DrawString(L"Tips: ketik untuk cari, centang / Space untuk batch.",
+        g.DrawString(L"Gunakan 'Grup Role' / klik kanan untuk role & 'Convert iOS' untuk iPhone.",
                      -1, fontMono.get(), Gdiplus::RectF(740.0f, 318.0f, 386.0f, 20.0f), &sfClip, &mutedBrush);
         for (const auto& btn : all_buttons) {
-            if (btn.id == BTN_TOGGLE_CURRENT) drawOneButton(btn);
+            if (btn.id == BTN_TOGGLE_CURRENT || btn.id == BTN_ADD_TO_GROUP || btn.id == BTN_CONVERT_IOS) drawOneButton(btn);
         }
     } else {
         g.DrawString(L"Pilih skin di daftar", -1, fontBody.get(),
                      Gdiplus::RectF(550.0f, 244.0f, 168.0f, 24.0f), &sfCenter, &mutedBrush);
-        g.DrawString(L"Klik salah satu skin pada panel Skin Glossary di sebelah kiri untuk melihat preview dan detailnya.",
+        g.DrawString(L"Klik salah satu skin pada panel Skin Glossary di sebelah kiri untuk melihat preview, detail, dan mengatur grup role MLBB.",
                      -1, fontBody.get(), Gdiplus::RectF(740.0f, 152.0f, 380.0f, 60.0f), &sfWrap, &mutedBrush);
     }
 
@@ -1344,6 +2209,11 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 } else if (ch == 27) { // ESC
                     if (!g_state.search_query.empty()) {
                         g_state.search_query.clear();
+                        g_state.scroll_offset = 0;
+                        RebuildFilterLocked();
+                        changed = true;
+                    } else if (g_state.active_group_filter >= 0) {
+                        g_state.active_group_filter = -1;
                         g_state.scroll_offset = 0;
                         RebuildFilterLocked();
                         changed = true;
@@ -1429,18 +2299,26 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             int queued_count = 0;
             bool has_current = false;
             bool current_selected = false;
+            int current_group_count = 0;
             bool has_search = false;
+            int active_group_filter = -1;
+            std::array<int, ROLE_COUNT> group_counts = { 0, 0, 0, 0, 0 };
             {
                 std::lock_guard<std::mutex> lock(g_state.mtx);
                 queued_count = CountQueuedLocked();
                 has_search = !g_state.search_query.empty();
+                active_group_filter = g_state.active_group_filter;
+                group_counts = CountGroupsLocked();
                 if (g_state.selected_glossary_idx >= 0 && g_state.selected_glossary_idx < (int)g_state.glossary.size()) {
                     has_current = true;
                     current_selected = g_state.glossary[g_state.selected_glossary_idx].selected;
+                    current_group_count = CountItemGroups(g_state.glossary[g_state.selected_glossary_idx].group_mask);
                 }
             }
             int found = BTN_NONE;
-            for (const auto& btn : GetButtons(queued_count, has_current, current_selected, has_search)) {
+            for (const auto& btn : GetButtons(
+                queued_count, has_current, current_selected, current_group_count, has_search, active_group_filter, group_counts
+            )) {
                 if (mx >= btn.x && mx <= btn.x + btn.w && my >= btn.y && my <= btn.y + btn.h) {
                     found = btn.id;
                     break;
@@ -1449,6 +2327,32 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             if (found != g_state.hovered_btn) {
                 g_state.hovered_btn = found;
                 InvalidateRect(hwnd, NULL, FALSE);
+            }
+            return 0;
+        }
+        case WM_RBUTTONUP: {
+            int mx = GET_X_LPARAM(lParam);
+            int my = GET_Y_LPARAM(lParam);
+            if (mx >= 28 && mx <= 496 && my >= kRowStartY && my <= kRowStartY + kVisibleRows * kRowPitch) {
+                int rel_y = my - kRowStartY;
+                int slot = rel_y / kRowPitch;
+                int in_row_y = rel_y % kRowPitch;
+                if (slot >= 0 && slot < kVisibleRows && in_row_y <= kRowHeight) {
+                    bool hit = false;
+                    {
+                        std::lock_guard<std::mutex> lock(g_state.mtx);
+                        int f_idx = g_state.scroll_offset + slot;
+                        if (f_idx >= 0 && f_idx < (int)g_state.filtered_indices.size()) {
+                            g_state.selected_glossary_idx = g_state.filtered_indices[f_idx];
+                            hit = true;
+                        }
+                    }
+                    if (hit) {
+                        InvalidateRect(hwnd, NULL, FALSE);
+                        ShowGroupMenu(hwnd, mx, my, true);
+                        return 0;
+                    }
+                }
             }
             return 0;
         }
@@ -1492,7 +2396,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                             int gi = g_state.filtered_indices[f_idx];
                             hit = true;
                             g_state.selected_glossary_idx = gi;
-                            if (mx >= 30 && mx <= 64) {
+                            if (mx >= 30 && mx <= 60) {
                                 g_state.glossary[gi].selected = !g_state.glossary[gi].selected;
                                 SaveQueueToDiskLocked();
                                 toggle_msg = L"[INFO] " + g_state.glossary[gi].hero + L" - " +
@@ -1512,18 +2416,26 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             int queued_count = 0;
             bool has_current = false;
             bool current_selected = false;
+            int current_group_count = 0;
             bool has_search = false;
+            int active_group_filter = -1;
+            std::array<int, ROLE_COUNT> group_counts = { 0, 0, 0, 0, 0 };
             {
                 std::lock_guard<std::mutex> lock(g_state.mtx);
                 queued_count = CountQueuedLocked();
                 has_search = !g_state.search_query.empty();
+                active_group_filter = g_state.active_group_filter;
+                group_counts = CountGroupsLocked();
                 if (g_state.selected_glossary_idx >= 0 && g_state.selected_glossary_idx < (int)g_state.glossary.size()) {
                     has_current = true;
                     current_selected = g_state.glossary[g_state.selected_glossary_idx].selected;
+                    current_group_count = CountItemGroups(g_state.glossary[g_state.selected_glossary_idx].group_mask);
                 }
             }
 
-            for (const auto& btn : GetButtons(queued_count, has_current, current_selected, has_search)) {
+            for (const auto& btn : GetButtons(
+                queued_count, has_current, current_selected, current_group_count, has_search, active_group_filter, group_counts
+            )) {
                 if (mx >= btn.x && mx <= btn.x + btn.w && my >= btn.y && my <= btn.y + btn.h) {
                     if (btn.id == BTN_CLOSE) {
                         PostMessageW(hwnd, WM_CLOSE, 0, 0);
@@ -1537,6 +2449,27 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                             RebuildFilterLocked();
                         }
                         InvalidateRect(hwnd, NULL, FALSE);
+                    } else if (btn.is_filter_tab) {
+                        std::wstring msg_log;
+                        {
+                            std::lock_guard<std::mutex> lock(g_state.mtx);
+                            g_state.active_group_filter = btn.role_idx;
+                            g_state.scroll_offset = 0;
+                            RebuildFilterLocked();
+                            if (btn.role_idx >= 0 && btn.role_idx < ROLE_COUNT) {
+                                msg_log = L"[INFO] Menampilkan grup " + std::wstring(kRoleGroups[btn.role_idx].label) +
+                                          L" (" + std::to_wstring(g_state.filtered_indices.size()) + L" skin).";
+                            } else {
+                                msg_log = L"[INFO] Menampilkan semua skin (" +
+                                          std::to_wstring(g_state.filtered_indices.size()) + L" skin).";
+                            }
+                        }
+                        if (!msg_log.empty()) AppendLog(msg_log);
+                        InvalidateRect(hwnd, NULL, FALSE);
+                    } else if (btn.id == BTN_TOOLBAR_GROUP || btn.id == BTN_ADD_TO_GROUP) {
+                        ShowGroupMenu(hwnd, btn.x, btn.y + btn.h + 2, false);
+                    } else if (btn.id == BTN_CONVERT_IOS) {
+                        ShowConvertIosMenu(hwnd, btn.x, btn.y + btn.h + 2);
                     } else if (btn.id == BTN_UPLOAD_ZIP) {
                         UploadZipToGlossary(hwnd);
                     } else if (btn.id == BTN_UPLOAD_FOLDER) {
@@ -1669,8 +2602,8 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int nCmdShow) {
     );
 
     ReloadGlossaryFromDisk();
-    AppendLog(L"[INFO] MLBB Android Skin Patcher v0.3.1 siap.");
-    AppendLog(L"[INFO] Ketik langsung untuk filter hero/skin, Space/checkbox untuk Batch Patch.");
+    AppendLog(L"[INFO] MLBB Android Skin Patcher v0.4.0 siap.");
+    AppendLog(L"[INFO] Gunakan tab role / 'Menu Grup' / klik kanan untuk kelompokkan skin.");
 
     ShowWindow(g_hwnd, nCmdShow);
     UpdateWindow(g_hwnd);

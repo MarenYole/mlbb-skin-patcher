@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import multiprocessing
 import os
 import re
 import sys
@@ -15,7 +16,8 @@ from typing import TextIO
 from mlskinpatcher import __version__
 from mlskinpatcher.adb import AdbClient, AdbError
 from mlskinpatcher.glossary import SkinGlossary
-from mlskinpatcher.models import WorkerResult
+from mlskinpatcher.ios_convert import convert_packs_to_ios
+from mlskinpatcher.models import ROLE_GROUP_LABELS, WorkerResult, normalize_group_id
 from mlskinpatcher.patcher import AndroidSkinPatcher, load_and_validate_pack
 from mlskinpatcher.retarget import (
     GAMERES_ALT_MAP_FILENAME,
@@ -132,6 +134,7 @@ def build_parser() -> argparse.ArgumentParser:
     add_common(p_inst)
     p_inst.add_argument("--pack", type=Path, action="append", default=[], help="Path to skin pack directory (repeatable for batch)")
     p_inst.add_argument("--pack-id", action="append", default=[], help="Saved pack_id from local skin glossary (repeatable for batch)")
+    p_inst.add_argument("--group", action="append", default=[], help="Install all skins in an MLBB role group (jungle, mid_laner, gold_laner, exp_laner, roamer; repeatable)")
     p_inst.add_argument("--selected", action="store_true", help="Install all skins currently selected in the glossary batch queue")
     p_inst.add_argument("--allow-override", action="store_true", help="Allow later packs in a batch to override overlapping target files")
     p_inst.add_argument("--no-retarget", action="store_true", help="Disable automatic skinNN -> base-slot retargeting")
@@ -149,6 +152,7 @@ def build_parser() -> argparse.ArgumentParser:
     add_common(p_batch)
     p_batch.add_argument("--pack", type=Path, action="append", default=[], help="Path to skin pack directory (repeatable)")
     p_batch.add_argument("--pack-id", action="append", default=[], help="Saved pack_id from glossary (repeatable)")
+    p_batch.add_argument("--group", action="append", default=[], help="Install all skins in an MLBB role group (jungle, mid_laner, gold_laner, exp_laner, roamer; repeatable)")
     p_batch.add_argument("--selected", action="store_true", help="Use skins selected in the glossary queue")
     p_batch.add_argument("--allow-override", action="store_true", help="Allow later packs in batch to override colliding targets")
     p_batch.add_argument("--no-retarget", action="store_true", help="Disable automatic skinNN -> base-slot retargeting")
@@ -166,6 +170,27 @@ def build_parser() -> argparse.ArgumentParser:
     add_common(p_rest)
     p_rest.add_argument("--device", default=None, help="Target ADB device serial")
     p_rest.add_argument("--dry-run", action="store_true", help="Simulate restore without modifying device")
+
+    p_ios = sub.add_parser(
+        "convert-ios",
+        help="Auto-convert Android skin pack(s), batch selection, or role group into an iPhone/iOS Metal ZIP pack",
+    )
+    add_common(p_ios)
+    p_ios.add_argument("--pack", type=Path, action="append", default=[], help="Path to Android skin pack directory (repeatable)")
+    p_ios.add_argument("--pack-id", action="append", default=[], help="Saved pack_id from local skin glossary (repeatable)")
+    p_ios.add_argument("--group", action="append", default=[], help="Convert all skins in an MLBB role group (repeatable)")
+    p_ios.add_argument("--selected", action="store_true", help="Convert all skins currently selected in the glossary batch queue")
+    p_ios.add_argument("--out", type=Path, default=None, help="Output .zip path (defaults to work/ios_exports/<name>_ios.zip)")
+    p_ios.add_argument("--out-dir", type=Path, default=None, help="Optional extracted iOS pack output directory")
+    p_ios.add_argument("--allow-override", action="store_true", help="Allow later packs to override overlapping iOS target paths")
+    p_ios.add_argument("--no-retarget", action="store_true", help="Skip automatic skinNN -> base-slot retargeting before iOS conversion")
+    p_ios.add_argument(
+        "--form",
+        choices=("normal", "special"),
+        default="normal",
+        help="Model form for dual-form skins when retargeting",
+    )
+    p_ios.add_argument("--no-verify", action="store_true", help="Skip post-conversion strict iOS binary verification")
 
     p_self = sub.add_parser("self-test", help="Verify worker runtime and ADB availability")
     add_common(p_self)
@@ -200,13 +225,16 @@ def build_parser() -> argparse.ArgumentParser:
     g_add.add_argument("--author", default=None, help="Pack creator/uploader")
     g_add.add_argument("--notes", default=None, help="Optional notes")
     g_add.add_argument("--tag", action="append", default=[], help="Tag label (repeatable)")
+    g_add.add_argument("--group", action="append", default=[], help="Assign to MLBB role group: jungle, mid_laner, gold_laner, exp_laner, roamer (repeatable)")
+    g_add.add_argument("--no-auto-group", action="store_true", help="Disable automatic MLBB hero role group detection on upload")
     g_add.add_argument("--overwrite", action="store_true", help="Overwrite if pack_id already exists")
 
     g_list = g_sub.add_parser("list", help="List and search saved skins in the glossary")
     add_common(g_list)
     g_list.add_argument("--hero", default=None, help="Filter by hero name")
-    g_list.add_argument("--search", default=None, help="Search across name, hero, skin, tags, notes")
+    g_list.add_argument("--search", default=None, help="Search across name, hero, skin, tags, groups, notes")
     g_list.add_argument("--tag", default=None, help="Filter by exact tag")
+    g_list.add_argument("--group", default=None, help="Filter by MLBB role group (jungle, mid_laner, gold_laner, exp_laner, roamer)")
 
     g_get = g_sub.add_parser("get", help="Show details of a saved skin pack")
     add_common(g_get)
@@ -224,11 +252,13 @@ def build_parser() -> argparse.ArgumentParser:
     g_sel = g_sub.add_parser("select", help="Select skin pack(s) for batch patching")
     add_common(g_sel)
     g_sel.add_argument("--pack-id", action="append", default=[], help="Pack ID to select (repeatable)")
+    g_sel.add_argument("--group", default=None, help="Select all skins in an MLBB role group")
     g_sel.add_argument("--all", action="store_true", help="Select all skins in the glossary")
 
     g_unsel = g_sub.add_parser("unselect", help="Unselect skin pack(s) from batch patching")
     add_common(g_unsel)
     g_unsel.add_argument("--pack-id", action="append", default=[], help="Pack ID to unselect (repeatable)")
+    g_unsel.add_argument("--group", default=None, help="Unselect all skins in an MLBB role group")
     g_unsel.add_argument("--all", action="store_true", help="Clear all selected skins")
 
     g_tog = g_sub.add_parser("toggle", help="Toggle batch selection for a single skin pack")
@@ -241,6 +271,50 @@ def build_parser() -> argparse.ArgumentParser:
     g_prev = g_sub.add_parser("refresh-previews", help="Generate or refresh preview.png images for glossary packs")
     add_common(g_prev)
     g_prev.add_argument("--overwrite", action="store_true", help="Regenerate previews even if preview.png already exists")
+
+    # Role group management subcommands
+    g_grp = g_sub.add_parser("group", help="Manage MLBB hero role groups (jungle, mid_laner, gold_laner, exp_laner, roamer)")
+    grp_sub = g_grp.add_subparsers(dest="group_cmd", required=True)
+
+    grp_list = grp_sub.add_parser("list", help="List all 5 MLBB role groups and member counts")
+    add_common(grp_list)
+
+    grp_show = grp_sub.add_parser("show", help="Show all skins assigned to a role group")
+    add_common(grp_show)
+    grp_show.add_argument("--group", required=True, help="Role group: jungle, mid_laner, gold_laner, exp_laner, roamer")
+
+    grp_add = grp_sub.add_parser("add", help="Add skin pack(s) to an MLBB role group")
+    add_common(grp_add)
+    grp_add.add_argument("--group", required=True, help="Target role group: jungle, mid_laner, gold_laner, exp_laner, roamer")
+    grp_add.add_argument("--pack-id", action="append", default=[], help="Pack ID to add (repeatable)")
+    grp_add.add_argument("--selected", action="store_true", help="Add all skins currently selected in the batch queue")
+
+    grp_rm = grp_sub.add_parser("remove", help="Remove skin pack(s) from an MLBB role group")
+    add_common(grp_rm)
+    grp_rm.add_argument("--group", required=True, help="Target role group: jungle, mid_laner, gold_laner, exp_laner, roamer")
+    grp_rm.add_argument("--pack-id", action="append", default=[], help="Pack ID to remove (repeatable)")
+    grp_rm.add_argument("--selected", action="store_true", help="Remove all skins currently selected in the batch queue")
+
+    grp_tog = grp_sub.add_parser("toggle", help="Toggle a skin pack in/out of an MLBB role group")
+    add_common(grp_tog)
+    grp_tog.add_argument("--group", required=True, help="Target role group: jungle, mid_laner, gold_laner, exp_laner, roamer")
+    grp_tog.add_argument("--pack-id", required=True, help="Pack ID to toggle")
+
+    grp_set = grp_sub.add_parser("set", help="Set exact role group(s) for a skin pack")
+    add_common(grp_set)
+    grp_set.add_argument("--pack-id", required=True, help="Pack ID to update")
+    grp_set.add_argument("--group", action="append", default=[], help="Role group to assign (repeatable)")
+    grp_set.add_argument("--clear", action="store_true", help="Remove the skin pack from all role groups")
+
+    grp_clear = grp_sub.add_parser("clear", help="Remove all skins from an MLBB role group")
+    add_common(grp_clear)
+    grp_clear.add_argument("--group", required=True, help="Role group to clear")
+
+    grp_auto = grp_sub.add_parser("auto", help="Auto-assign glossary skins to MLBB role groups by hero name/codename")
+    add_common(grp_auto)
+    grp_auto.add_argument("--pack-id", action="append", default=[], help="Limit auto-assign to specific pack_id(s) (repeatable)")
+    grp_auto.add_argument("--selected", action="store_true", help="Limit auto-assign to skins currently selected in the batch queue")
+    grp_auto.add_argument("--overwrite", action="store_true", help="Overwrite existing manual role group assignments")
 
     return parser
 
@@ -264,6 +338,8 @@ def run_cli(argv: list[str] | None = None, adb: AdbClient | None = None) -> int:
         args.source = _normalize_wine_path(args.source)
     if hasattr(args, "out") and isinstance(args.out, Path):
         args.out = _normalize_wine_path(args.out)
+    if hasattr(args, "out_dir") and isinstance(args.out_dir, Path):
+        args.out_dir = _normalize_wine_path(args.out_dir)
     if hasattr(args, "bundle") and isinstance(args.bundle, Path):
         args.bundle = _normalize_wine_path(args.bundle)
 
@@ -351,6 +427,13 @@ def run_cli(argv: list[str] | None = None, adb: AdbClient | None = None) -> int:
             )
         elif args.command in ("install", "install-batch"):
             pack_dirs: list[Path] = []
+            seen_glossary_ids: set[str] = set()
+
+            def _append_glossary_pack(pid: str) -> None:
+                if pid not in seen_glossary_ids:
+                    seen_glossary_ids.add(pid)
+                    pack_dirs.append(glossary.resolve_pack_dir(pid))
+
             if args.selected:
                 selected_entries = glossary.get_selected()
                 if not selected_entries:
@@ -358,14 +441,23 @@ def run_cli(argv: list[str] | None = None, adb: AdbClient | None = None) -> int:
                         "Belum ada skin yang dipilih untuk batch patch. Centang skin di GUI atau jalankan 'glossary select'."
                     )
                 for entry in selected_entries:
-                    pack_dirs.append(glossary.resolve_pack_dir(entry.pack_id))
+                    _append_glossary_pack(entry.pack_id)
+            for grp_name in args.group:
+                gid = normalize_group_id(grp_name)
+                grp_entries = glossary.get_group_entries(gid)
+                if not grp_entries:
+                    raise ValueError(
+                        f"Grup role {ROLE_GROUP_LABELS[gid]!r} masih kosong. Tambahkan skin terlebih dahulu."
+                    )
+                for entry in grp_entries:
+                    _append_glossary_pack(entry.pack_id)
             for p in args.pack:
                 pack_dirs.append(p)
             for pid in args.pack_id:
-                pack_dirs.append(glossary.resolve_pack_dir(pid))
+                _append_glossary_pack(pid)
 
             if not pack_dirs:
-                raise ValueError("Tentukan --pack, --pack-id, atau --selected untuk menjalankan install.")
+                raise ValueError("Tentukan --pack, --pack-id, --group, atau --selected untuk menjalankan install.")
 
             if not getattr(args, "no_retarget", False):
                 retarget_cache = work_dir / "retargeted"
@@ -397,6 +489,57 @@ def run_cli(argv: list[str] | None = None, adb: AdbClient | None = None) -> int:
                 device_serial=args.device,
                 dry_run=args.dry_run,
             )
+        elif args.command == "convert-ios":
+            pack_dirs = []
+            seen_glossary_ids = set()
+
+            def _append_ios_glossary_pack(pid: str) -> None:
+                if pid not in seen_glossary_ids:
+                    seen_glossary_ids.add(pid)
+                    pack_dirs.append(glossary.resolve_pack_dir(pid))
+
+            if args.selected:
+                selected_entries = glossary.get_selected()
+                if not selected_entries:
+                    raise ValueError(
+                        "Belum ada skin yang dipilih untuk konversi iOS. Centang skin di GUI atau jalankan 'glossary select'."
+                    )
+                for entry in selected_entries:
+                    _append_ios_glossary_pack(entry.pack_id)
+            for grp_name in args.group:
+                gid = normalize_group_id(grp_name)
+                grp_entries = glossary.get_group_entries(gid)
+                if not grp_entries:
+                    raise ValueError(
+                        f"Grup role {ROLE_GROUP_LABELS[gid]!r} masih kosong. Tambahkan skin terlebih dahulu."
+                    )
+                for entry in grp_entries:
+                    _append_ios_glossary_pack(entry.pack_id)
+            for p in args.pack:
+                pack_dirs.append(p)
+            for pid in args.pack_id:
+                _append_ios_glossary_pack(pid)
+
+            if not pack_dirs:
+                raise ValueError("Tentukan --pack, --pack-id, --group, atau --selected untuk menjalankan convert-ios.")
+
+            conv = convert_packs_to_ios(
+                pack_dirs=pack_dirs,
+                out_zip=args.out,
+                out_dir=args.out_dir,
+                work_dir=work_dir,
+                retarget=not args.no_retarget,
+                form=args.form,
+                allow_override=args.allow_override,
+                verify=not args.no_verify,
+                log=_log,
+            )
+            res = WorkerResult(
+                ok=True,
+                action="convert-ios",
+                message=f"Converted {len(conv.pack_ids)} skin pack(s) to iOS ZIP: {conv.output_zip}",
+                data=conv.to_dict(),
+            )
         elif args.command == "glossary":
             if args.glossary_cmd == "add":
                 entry = glossary.add(
@@ -410,11 +553,18 @@ def run_cli(argv: list[str] | None = None, adb: AdbClient | None = None) -> int:
                     author=args.author,
                     notes=args.notes,
                     tags=args.tag,
+                    groups=args.group,
+                    auto_group=not args.no_auto_group,
                     overwrite=args.overwrite,
+                )
+                groups_str = (
+                    f" groups={','.join(ROLE_GROUP_LABELS.get(g, g) for g in entry.groups)}"
+                    if entry.groups
+                    else ""
                 )
                 _log(
                     "OK",
-                    f"Saved to glossary: [{entry.pack_id}] {entry.hero} - {entry.skin} ({entry.asset_count} asset(s), {entry.total_bytes:,} bytes)",
+                    f"Saved to glossary: [{entry.pack_id}] {entry.hero} - {entry.skin} ({entry.asset_count} asset(s), {entry.total_bytes:,} bytes){groups_str}",
                 )
                 res = WorkerResult(
                     ok=True,
@@ -423,16 +573,21 @@ def run_cli(argv: list[str] | None = None, adb: AdbClient | None = None) -> int:
                     data={"entry": entry.to_dict()},
                 )
             elif args.glossary_cmd == "list":
-                entries = glossary.list(hero=args.hero, search=args.search, tag=args.tag)
+                entries = glossary.list(hero=args.hero, search=args.search, tag=args.tag, group=args.group)
                 if not entries:
                     _log("INFO", "Glossary kosong / tidak ada skin yang cocok.")
                 for e in entries:
                     mark = "[x]" if e.selected else "[ ]"
                     prev_flag = " [IMG]" if e.preview_relpath else ""
+                    groups_str = (
+                        f" groups={','.join(ROLE_GROUP_LABELS.get(g, g) for g in e.groups)}"
+                        if e.groups
+                        else ""
+                    )
                     tags_str = f" tags={','.join(e.tags)}" if e.tags else ""
                     _log(
                         "INFO",
-                        f"{mark} [{e.pack_id}] {e.hero} - {e.skin} (v{e.version}, {e.asset_count} file(s)){prev_flag}{tags_str}",
+                        f"{mark} [{e.pack_id}] {e.hero} - {e.skin} (v{e.version}, {e.asset_count} file(s)){prev_flag}{groups_str}{tags_str}",
                     )
                 res = WorkerResult(
                     ok=True,
@@ -471,9 +626,13 @@ def run_cli(argv: list[str] | None = None, adb: AdbClient | None = None) -> int:
                 if args.all:
                     updated = glossary.select_all(True)
                     _log("OK", f"Selected all {len(updated)} skin pack(s) for batch patch.")
+                elif args.group:
+                    gid = normalize_group_id(args.group)
+                    updated = glossary.select_group(gid, True)
+                    _log("OK", f"Selected {len(updated)} skin pack(s) in group {ROLE_GROUP_LABELS[gid]} for batch patch.")
                 else:
                     if not args.pack_id:
-                        raise ValueError("Specify --pack-id <id> or --all.")
+                        raise ValueError("Specify --pack-id <id>, --group <role>, or --all.")
                     updated = glossary.set_selected(args.pack_id, True)
                     _log("OK", f"Selected {len(updated)} skin pack(s) for batch patch.")
                 res = WorkerResult(
@@ -486,9 +645,13 @@ def run_cli(argv: list[str] | None = None, adb: AdbClient | None = None) -> int:
                 if args.all:
                     glossary.select_all(False)
                     _log("OK", "Cleared all batch patch selections.")
+                elif args.group:
+                    gid = normalize_group_id(args.group)
+                    updated = glossary.select_group(gid, False)
+                    _log("OK", f"Unselected {len(updated)} skin pack(s) in group {ROLE_GROUP_LABELS[gid]}.")
                 else:
                     if not args.pack_id:
-                        raise ValueError("Specify --pack-id <id> or --all.")
+                        raise ValueError("Specify --pack-id <id>, --group <role>, or --all.")
                     updated = glossary.set_selected(args.pack_id, False)
                     _log("OK", f"Unselected {len(updated)} skin pack(s).")
                 res = WorkerResult(
@@ -528,6 +691,144 @@ def run_cli(argv: list[str] | None = None, adb: AdbClient | None = None) -> int:
                     message=f"Refreshed {count} preview image(s).",
                     data={"refreshed": count},
                 )
+            elif args.glossary_cmd == "group":
+                if args.group_cmd == "list":
+                    groups_info = glossary.list_groups()
+                    for ginfo in groups_info:
+                        _log("INFO", f"[{ginfo['group_id']}] {ginfo['label']}: {ginfo['count']} skin")
+                    res = WorkerResult(
+                        ok=True,
+                        action="glossary:group:list",
+                        message=f"Listed {len(groups_info)} MLBB role group(s).",
+                        data={"groups": groups_info},
+                    )
+                elif args.group_cmd == "show":
+                    gid = normalize_group_id(args.group)
+                    entries = glossary.get_group_entries(gid)
+                    if not entries:
+                        _log("INFO", f"Grup {ROLE_GROUP_LABELS[gid]} masih kosong.")
+                    for e in entries:
+                        mark = "[x]" if e.selected else "[ ]"
+                        _log("INFO", f"{mark} [{e.pack_id}] {e.hero} - {e.skin} ({e.asset_count} file(s))")
+                    res = WorkerResult(
+                        ok=True,
+                        action="glossary:group:show",
+                        message=f"Group {ROLE_GROUP_LABELS[gid]} has {len(entries)} skin pack(s).",
+                        data={
+                            "group_id": gid,
+                            "label": ROLE_GROUP_LABELS[gid],
+                            "entries": [e.to_dict() for e in entries],
+                        },
+                    )
+                elif args.group_cmd == "add":
+                    gid = normalize_group_id(args.group)
+                    target_ids = list(args.pack_id)
+                    if args.selected:
+                        target_ids.extend(e.pack_id for e in glossary.get_selected())
+                    target_ids = list(dict.fromkeys(target_ids))
+                    if not target_ids:
+                        raise ValueError("Specify --pack-id <id> or --selected.")
+                    updated = glossary.add_to_group(gid, target_ids)
+                    _log("OK", f"Added {len(updated)} skin pack(s) to group {ROLE_GROUP_LABELS[gid]}.")
+                    res = WorkerResult(
+                        ok=True,
+                        action="glossary:group:add",
+                        message=f"Added {len(updated)} skin pack(s) to {ROLE_GROUP_LABELS[gid]}.",
+                        data={
+                            "group_id": gid,
+                            "label": ROLE_GROUP_LABELS[gid],
+                            "entries": [e.to_dict() for e in updated],
+                        },
+                    )
+                elif args.group_cmd == "remove":
+                    gid = normalize_group_id(args.group)
+                    target_ids = list(args.pack_id)
+                    if args.selected:
+                        target_ids.extend(e.pack_id for e in glossary.get_selected())
+                    target_ids = list(dict.fromkeys(target_ids))
+                    if not target_ids:
+                        raise ValueError("Specify --pack-id <id> or --selected.")
+                    updated = glossary.remove_from_group(gid, target_ids)
+                    _log("OK", f"Removed {len(updated)} skin pack(s) from group {ROLE_GROUP_LABELS[gid]}.")
+                    res = WorkerResult(
+                        ok=True,
+                        action="glossary:group:remove",
+                        message=f"Removed {len(updated)} skin pack(s) from {ROLE_GROUP_LABELS[gid]}.",
+                        data={
+                            "group_id": gid,
+                            "label": ROLE_GROUP_LABELS[gid],
+                            "entries": [e.to_dict() for e in updated],
+                        },
+                    )
+                elif args.group_cmd == "toggle":
+                    gid = normalize_group_id(args.group)
+                    entry, is_member = glossary.toggle_group(gid, args.pack_id)
+                    verb = "added to" if is_member else "removed from"
+                    _log("OK", f"[{entry.pack_id}] {entry.hero} - {entry.skin} {verb} {ROLE_GROUP_LABELS[gid]}.")
+                    res = WorkerResult(
+                        ok=True,
+                        action="glossary:group:toggle",
+                        message=f"{entry.pack_id!r} {verb} {ROLE_GROUP_LABELS[gid]}.",
+                        data={
+                            "group_id": gid,
+                            "label": ROLE_GROUP_LABELS[gid],
+                            "in_group": is_member,
+                            "entry": entry.to_dict(),
+                        },
+                    )
+                elif args.group_cmd == "set":
+                    target_groups = [] if args.clear else list(args.group)
+                    if not args.clear and not target_groups:
+                        raise ValueError("Specify one or more --group <role> values, or pass --clear.")
+                    entry = glossary.set_groups(args.pack_id, target_groups)
+                    labels = ", ".join(ROLE_GROUP_LABELS[g] for g in entry.groups) or "none"
+                    _log("OK", f"[{entry.pack_id}] role groups set to: {labels}")
+                    res = WorkerResult(
+                        ok=True,
+                        action="glossary:group:set",
+                        message=f"Updated role groups for {entry.pack_id!r}.",
+                        data={"entry": entry.to_dict()},
+                    )
+                elif args.group_cmd == "clear":
+                    gid = normalize_group_id(args.group)
+                    removed_count = glossary.clear_group(gid)
+                    _log("OK", f"Cleared {removed_count} skin pack(s) from group {ROLE_GROUP_LABELS[gid]}.")
+                    res = WorkerResult(
+                        ok=True,
+                        action="glossary:group:clear",
+                        message=f"Cleared group {ROLE_GROUP_LABELS[gid]} ({removed_count} removed).",
+                        data={
+                            "group_id": gid,
+                            "label": ROLE_GROUP_LABELS[gid],
+                            "removed_count": removed_count,
+                        },
+                    )
+                elif args.group_cmd == "auto":
+                    target_ids_opt: list[str] | None = None
+                    if args.pack_id or args.selected:
+                        collected = list(args.pack_id)
+                        if args.selected:
+                            collected.extend(e.pack_id for e in glossary.get_selected())
+                        target_ids_opt = list(dict.fromkeys(collected))
+                        if not target_ids_opt:
+                            raise ValueError("Tidak ada skin yang dipilih untuk auto-grup.")
+                    summary = glossary.auto_assign_groups(target_ids_opt, overwrite=args.overwrite)
+                    _log(
+                        "OK",
+                        f"Auto-grup selesai: {summary['assigned']} skin dikelompokkan, "
+                        f"{summary['skipped_existing']} dilewati (sudah punya grup), "
+                        f"{summary['unmatched']} tidak dikenali.",
+                    )
+                    for ginfo in summary["groups"]:
+                        _log("INFO", f"  - {ginfo['label']}: {ginfo['count']} skin")
+                    res = WorkerResult(
+                        ok=True,
+                        action="glossary:group:auto",
+                        message=f"Auto-assigned {summary['assigned']} skin pack(s) to MLBB role groups.",
+                        data=summary,
+                    )
+                else:
+                    raise ValueError(f"Unsupported glossary group command: {args.group_cmd}")
             else:
                 raise ValueError(f"Unsupported glossary command: {args.glossary_cmd}")
         else:
@@ -538,7 +839,12 @@ def run_cli(argv: list[str] | None = None, adb: AdbClient | None = None) -> int:
 
     except Exception as exc:
         _log("ERR", str(exc))
-        action_name = args.command if args.command != "glossary" else f"glossary:{args.glossary_cmd}"
+        if args.command == "glossary" and args.glossary_cmd == "group":
+            action_name = f"glossary:group:{args.group_cmd}"
+        elif args.command == "glossary":
+            action_name = f"glossary:{args.glossary_cmd}"
+        else:
+            action_name = args.command
         err_res = WorkerResult(
             ok=False,
             action=action_name,
@@ -558,6 +864,7 @@ def run_cli(argv: list[str] | None = None, adb: AdbClient | None = None) -> int:
 
 
 def main() -> None:
+    multiprocessing.freeze_support()
     sys.exit(run_cli())
 
 

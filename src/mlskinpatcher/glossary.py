@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import posixpath
 import re
 import shutil
@@ -12,9 +13,39 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from mlskinpatcher.models import ALLOWED_ASSET_ROOTS, SkinPackManifest
+from mlskinpatcher.hero_roles import infer_hero_roles
+from mlskinpatcher.models import (
+    ALLOWED_ASSET_ROOTS,
+    ROLE_GROUP_IDS,
+    ROLE_GROUP_LABELS,
+    ROLE_GROUPS,
+    SkinPackManifest,
+    normalize_group_id,
+)
 from mlskinpatcher.patcher import load_and_validate_pack, sha256_file, validate_relative_target
 from mlskinpatcher.preview import extract_pack_preview, find_existing_preview_image
+
+
+def _canonical_groups(
+    raw_groups: list[str] | tuple[str, ...] | set[str] | None,
+    *,
+    strict: bool = True,
+) -> list[str]:
+    if not raw_groups:
+        return []
+    found: set[str] = set()
+    for item in raw_groups:
+        text = str(item).strip()
+        if not text:
+            continue
+        if strict:
+            found.add(normalize_group_id(text))
+        else:
+            try:
+                found.add(normalize_group_id(text))
+            except ValueError:
+                continue
+    return [gid for gid in ROLE_GROUP_IDS if gid in found]
 
 
 def _slugify(value: str) -> str:
@@ -62,6 +93,7 @@ class GlossaryEntry:
     pack_relpath: str = ""
     preview_relpath: str = ""
     selected: bool = False
+    groups: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -85,6 +117,7 @@ class GlossaryEntry:
             pack_relpath=str(raw.get("pack_relpath", "")),
             preview_relpath=str(raw.get("preview_relpath", "")),
             selected=bool(raw.get("selected", False)),
+            groups=_canonical_groups(raw.get("groups", []), strict=False),
         )
 
 
@@ -97,6 +130,51 @@ class SkinGlossary:
         self.packs_dir = self.root_dir / "packs"
         self.index_path = self.root_dir / "index.json"
         self.queue_path = self.root_dir / "queue.json"
+        self.groups_path = self.root_dir / "groups.json"
+
+    def _load_groups(self) -> dict[str, list[str]] | None:
+        if not self.groups_path.is_file():
+            return None
+        try:
+            raw = json.loads(self.groups_path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            return None
+        if not isinstance(raw, dict):
+            return None
+        raw_map = raw.get("groups") if isinstance(raw.get("groups"), dict) else raw
+        if not isinstance(raw_map, dict):
+            return None
+        grouped: dict[str, set[str]] = {gid: set() for gid in ROLE_GROUP_IDS}
+        for key, value in raw_map.items():
+            if not isinstance(value, list):
+                continue
+            try:
+                gid = normalize_group_id(str(key))
+            except ValueError:
+                continue
+            for item in value:
+                pid = str(item).strip()
+                if pid:
+                    grouped[gid].add(pid)
+        return {gid: sorted(grouped[gid]) for gid in ROLE_GROUP_IDS}
+
+    def _save_groups(self, entries: dict[str, GlossaryEntry]) -> None:
+        self.root_dir.mkdir(parents=True, exist_ok=True)
+        grouped: dict[str, list[str]] = {gid: [] for gid in ROLE_GROUP_IDS}
+        for pid in sorted(entries):
+            for gid in _canonical_groups(entries[pid].groups, strict=False):
+                grouped[gid].append(pid)
+        payload = {
+            "schema_version": 1,
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+            "groups": grouped,
+        }
+        tmp_path = self.groups_path.with_suffix(".json.tmp")
+        tmp_path.write_text(
+            json.dumps(payload, indent=2, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+        )
+        os.replace(tmp_path, self.groups_path)
 
     def _load_queue(self) -> set[str] | None:
         if not self.queue_path.is_file():
@@ -128,11 +206,20 @@ class SkinGlossary:
             return {}
         raw = json.loads(self.index_path.read_text(encoding="utf-8"))
         queue_ids = self._load_queue()
+        groups_map = self._load_groups()
+        pack_groups: dict[str, list[str]] | None = None
+        if groups_map is not None:
+            pack_groups = {}
+            for gid in ROLE_GROUP_IDS:
+                for pid in groups_map.get(gid, []):
+                    pack_groups.setdefault(pid, []).append(gid)
         entries: dict[str, GlossaryEntry] = {}
         for item in raw.get("entries", []):
             entry = GlossaryEntry.from_dict(item)
             if queue_ids is not None:
                 entry.selected = entry.pack_id in queue_ids
+            if pack_groups is not None:
+                entry.groups = pack_groups.get(entry.pack_id, [])
             entries[entry.pack_id] = entry
         return entries
 
@@ -148,6 +235,7 @@ class SkinGlossary:
             encoding="utf-8",
         )
         self._save_queue({k for k, e in entries.items() if e.selected})
+        self._save_groups(entries)
 
     def resolve_pack_dir(self, pack_id: str) -> Path:
         entries = self._load_index()
@@ -169,6 +257,7 @@ class SkinGlossary:
         hero: str | None = None,
         search: str | None = None,
         tag: str | None = None,
+        group: str | None = None,
     ) -> list[GlossaryEntry]:
         entries = list(self._load_index().values())
         if hero:
@@ -177,6 +266,9 @@ class SkinGlossary:
         if tag:
             tag_q = tag.strip().lower()
             entries = [e for e in entries if any(tag_q == t.lower() for t in e.tags)]
+        if group:
+            gid = normalize_group_id(group)
+            entries = [e for e in entries if gid in e.groups]
         if search:
             q = search.strip().lower()
             entries = [
@@ -188,6 +280,7 @@ class SkinGlossary:
                 or q in e.skin.lower()
                 or q in e.notes.lower()
                 or any(q in t.lower() for t in e.tags)
+                or any(q in g.lower() or q in ROLE_GROUP_LABELS.get(g, "").lower() for g in e.groups)
             ]
         return sorted(entries, key=lambda e: (e.hero.lower(), e.skin.lower(), e.pack_id))
 
@@ -318,9 +411,12 @@ class SkinGlossary:
         author: str | None = None,
         notes: str | None = None,
         tags: list[str] | None = None,
+        groups: list[str] | None = None,
+        auto_group: bool = True,
         overwrite: bool = False,
     ) -> GlossaryEntry:
         """Import a skin pack folder or .zip archive into the local reusable glossary."""
+        requested_groups = _canonical_groups(groups, strict=True)
         src = source.resolve()
         if not src.exists():
             raise FileNotFoundError(f"Upload source does not exist: {src}")
@@ -433,12 +529,14 @@ class SkinGlossary:
 
             entries = self._load_index()
             prev_selected = False
+            prev_groups: list[str] = []
             if manifest.pack_id in entries:
                 if not overwrite:
                     raise FileExistsError(
                         f"Skin pack {manifest.pack_id!r} already exists in glossary. Use --overwrite to replace."
                     )
                 prev_selected = entries[manifest.pack_id].selected
+                prev_groups = list(entries[manifest.pack_id].groups)
 
             # Stage preview.png if source contains one or extract automatically from bundles
             staged_preview = pack_stage / "preview.png"
@@ -462,6 +560,12 @@ class SkinGlossary:
             )
 
             clean_tags = sorted({t.strip().lower() for t in (tags or []) if t.strip()})
+            merged_groups = _canonical_groups([*prev_groups, *requested_groups], strict=False)
+            if not merged_groups and auto_group:
+                merged_groups = _canonical_groups(
+                    infer_hero_roles(manifest.hero, pack_id=manifest.pack_id, name=manifest.name),
+                    strict=False,
+                )
             entry = GlossaryEntry(
                 pack_id=manifest.pack_id,
                 name=manifest.name,
@@ -479,6 +583,7 @@ class SkinGlossary:
                 pack_relpath=final_dir.relative_to(self.root_dir).as_posix(),
                 preview_relpath=preview_rel,
                 selected=prev_selected,
+                groups=merged_groups,
             )
             entries[entry.pack_id] = entry
             self._save_index(entries)
@@ -539,6 +644,152 @@ class SkinGlossary:
     def get_selected(self) -> list[GlossaryEntry]:
         """Return all skin packs currently queued for batch patching."""
         return [e for e in self.list() if e.selected]
+
+    def list_groups(self) -> list[dict[str, Any]]:
+        """Return all predefined MLBB role groups with their member pack IDs and counts."""
+        entries = self._load_index()
+        by_group: dict[str, list[str]] = {gid: [] for gid in ROLE_GROUP_IDS}
+        for pid in sorted(entries):
+            for gid in entries[pid].groups:
+                if gid in by_group:
+                    by_group[gid].append(pid)
+        return [
+            {
+                "group_id": gid,
+                "label": label,
+                "count": len(by_group[gid]),
+                "pack_ids": by_group[gid],
+            }
+            for gid, label in ROLE_GROUPS
+        ]
+
+    def add_to_group(self, group: str, pack_ids: list[str]) -> list[GlossaryEntry]:
+        """Add one or more glossary skin packs into an MLBB role group."""
+        gid = normalize_group_id(group)
+        entries = self._load_index()
+        updated: list[GlossaryEntry] = []
+        for pid in pack_ids:
+            if pid not in entries:
+                raise KeyError(f"Skin pack {pid!r} not found in glossary.")
+            entries[pid].groups = _canonical_groups([*entries[pid].groups, gid], strict=False)
+            updated.append(entries[pid])
+        self._save_index(entries)
+        return updated
+
+    def remove_from_group(self, group: str, pack_ids: list[str]) -> list[GlossaryEntry]:
+        """Remove one or more glossary skin packs from an MLBB role group."""
+        gid = normalize_group_id(group)
+        entries = self._load_index()
+        updated: list[GlossaryEntry] = []
+        for pid in pack_ids:
+            if pid not in entries:
+                raise KeyError(f"Skin pack {pid!r} not found in glossary.")
+            entries[pid].groups = [g for g in entries[pid].groups if g != gid]
+            updated.append(entries[pid])
+        self._save_index(entries)
+        return updated
+
+    def toggle_group(self, group: str, pack_id: str) -> tuple[GlossaryEntry, bool]:
+        """Toggle membership of a single skin pack in an MLBB role group."""
+        gid = normalize_group_id(group)
+        entries = self._load_index()
+        if pack_id not in entries:
+            raise KeyError(f"Skin pack {pack_id!r} not found in glossary.")
+        entry = entries[pack_id]
+        if gid in entry.groups:
+            entry.groups = [g for g in entry.groups if g != gid]
+            is_member = False
+        else:
+            entry.groups = _canonical_groups([*entry.groups, gid], strict=False)
+            is_member = True
+        self._save_index(entries)
+        return entry, is_member
+
+    def set_groups(self, pack_id: str, groups: list[str]) -> GlossaryEntry:
+        """Replace the exact MLBB role group assignments for a single skin pack."""
+        canonical = _canonical_groups(groups, strict=True)
+        entries = self._load_index()
+        if pack_id not in entries:
+            raise KeyError(f"Skin pack {pack_id!r} not found in glossary.")
+        entries[pack_id].groups = canonical
+        self._save_index(entries)
+        return entries[pack_id]
+
+    def clear_group(self, group: str) -> int:
+        """Remove all skin packs from an MLBB role group."""
+        gid = normalize_group_id(group)
+        entries = self._load_index()
+        removed_count = 0
+        for entry in entries.values():
+            if gid in entry.groups:
+                entry.groups = [g for g in entry.groups if g != gid]
+                removed_count += 1
+        self._save_index(entries)
+        return removed_count
+
+    def get_group_entries(self, group: str) -> list[GlossaryEntry]:
+        """Return all skin packs assigned to a given MLBB role group."""
+        return self.list(group=group)
+
+    def select_group(self, group: str, selected: bool = True) -> list[GlossaryEntry]:
+        """Select or unselect all skin packs in an MLBB role group for batch patching."""
+        gid = normalize_group_id(group)
+        entries = self._load_index()
+        updated: list[GlossaryEntry] = []
+        for entry in entries.values():
+            if gid in entry.groups:
+                entry.selected = selected
+                updated.append(entry)
+        self._save_index(entries)
+        return sorted(updated, key=lambda e: (e.hero.lower(), e.skin.lower(), e.pack_id))
+
+    def auto_assign_groups(
+        self,
+        pack_ids: list[str] | None = None,
+        *,
+        overwrite: bool = False,
+    ) -> dict[str, Any]:
+        """Automatically assign glossary skin packs to MLBB lane role groups by hero name/codename."""
+        entries = self._load_index()
+        if pack_ids is not None:
+            for pid in pack_ids:
+                if pid not in entries:
+                    raise KeyError(f"Skin pack {pid!r} not found in glossary.")
+            target_ids = list(dict.fromkeys(pack_ids))
+        else:
+            target_ids = sorted(entries)
+
+        assigned = 0
+        skipped_existing = 0
+        unmatched = 0
+        unmatched_heroes: set[str] = set()
+
+        for pid in target_ids:
+            entry = entries[pid]
+            if entry.groups and not overwrite:
+                skipped_existing += 1
+                continue
+            inferred = _canonical_groups(
+                infer_hero_roles(entry.hero, pack_id=entry.pack_id, name=entry.name),
+                strict=False,
+            )
+            if inferred:
+                entry.groups = inferred
+                assigned += 1
+            else:
+                unmatched += 1
+                if entry.hero:
+                    unmatched_heroes.add(entry.hero)
+
+        self._save_index(entries)
+        return {
+            "total": len(target_ids),
+            "assigned": assigned,
+            "skipped_existing": skipped_existing,
+            "unmatched": unmatched,
+            "unmatched_heroes": sorted(unmatched_heroes),
+            "groups": self.list_groups(),
+        }
 
     def refresh_previews(self, overwrite: bool = False) -> int:
         """Extract/update preview.png for glossary packs and sync index.json."""

@@ -20,6 +20,46 @@ ALLOWED_ASSET_ROOTS: tuple[str, ...] = (
     "Etc/android/",
 )
 
+ROLE_GROUPS: tuple[tuple[str, str], ...] = (
+    ("jungle", "Jungle"),
+    ("mid_laner", "Mid Laner"),
+    ("gold_laner", "Gold Laner"),
+    ("exp_laner", "EXP Laner"),
+    ("roamer", "Roamer"),
+)
+
+ROLE_GROUP_IDS: tuple[str, ...] = tuple(gid for gid, _ in ROLE_GROUPS)
+ROLE_GROUP_LABELS: dict[str, str] = dict(ROLE_GROUPS)
+
+_ROLE_GROUP_ALIASES: dict[str, str] = {
+    "jungle": "jungle",
+    "jungler": "jungle",
+    "jgl": "jungle",
+    "mid": "mid_laner",
+    "midlaner": "mid_laner",
+    "mid_laner": "mid_laner",
+    "gold": "gold_laner",
+    "goldlaner": "gold_laner",
+    "gold_laner": "gold_laner",
+    "exp": "exp_laner",
+    "explaner": "exp_laner",
+    "exp_laner": "exp_laner",
+    "roam": "roamer",
+    "roamer": "roamer",
+}
+
+
+def normalize_group_id(value: str) -> str:
+    """Normalize a user-supplied MLBB role group name into a canonical group ID."""
+    cleaned = "_".join(value.strip().lower().replace("-", " ").replace("_", " ").split())
+    if cleaned in _ROLE_GROUP_ALIASES:
+        return _ROLE_GROUP_ALIASES[cleaned]
+    compact = cleaned.replace("_", "")
+    if compact in _ROLE_GROUP_ALIASES:
+        return _ROLE_GROUP_ALIASES[compact]
+    valid = ", ".join(f"{gid} ({label})" for gid, label in ROLE_GROUPS)
+    raise ValueError(f"Grup role tidak dikenal: {value!r}. Pilihan grup valid: {valid}.")
+
 
 @dataclass(slots=True)
 class AssetEntry:
