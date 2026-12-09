@@ -1,0 +1,17 @@
+{
+  "pack_id": "example_hero_skin_v1",
+  "name": "Example Skin Pack Template",
+  "version": "1.0.0",
+  "hero": "ExampleHero",
+  "skin": "ExampleSkin",
+  "game_version": "1.9.x",
+  "author": "Dev",
+  "notes": "Template manifest untuk pengembangan patcher. Ganti file placeholder dengan Unity AssetBundle Android asli.",
+  "assets": [
+    {
+      "source": "files/example_bundle.unity3d",
+      "target": "Art/android/example_bundle.unity3d",
+      "description": "Placeholder Unity AssetBundle untuk pengujian validasi & dry-run"
+    }
+  ]
+}

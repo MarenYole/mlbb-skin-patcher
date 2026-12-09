@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+*.egg-info/
+
+# Build & Release
+build/
+dist/
+work/
+
+# User skin packs & skin asset folders (keep example template tracked)
+packs/*
+!packs/example_skin_pack/
+skins/
+extracted_heroes/
+source/
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+*.log

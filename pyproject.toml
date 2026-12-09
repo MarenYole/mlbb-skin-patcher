@@ -1,0 +1,25 @@
+[project]
+name = "mlskinpatcher"
+version = "0.1.0"
+description = "Android Skin Patcher Development Environment for Mobile Legends (ADB + Win32 GUI Wrapper)"
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "pillow>=11.0.0",
+    "pytest>=8.0.0",
+    "unitypy>=1.20.0",
+]
+
+[project.scripts]
+ml-worker = "mlskinpatcher.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/mlskinpatcher"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
