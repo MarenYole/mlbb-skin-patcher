@@ -83,18 +83,22 @@ def main():
     manifest = {
         "pack_id": "ling_edras_shan_hai_dual",
         "name": "Ling - Edras Golden Phoenix (Light Form + Ported Ink VFX & Audio)",
-        "version": "3.3.1",
+        "version": "3.6.0-f3b",
         "hero": "Ling",
         "skin": "Edras Golden Phoenix Ink-Wash",
         "game_version": "unity-2019.4.33f1",
         "author": "AoV 595_LiXin (50704 TongShuai) -> MLBB zeo Converter",
         "notes": (
-            "v3.3.1 Single-Form conversion of AoV Edras Light Form (TongShuai Golden Phoenix & Chinese Ink-Wash) to MLBB Ling (zeo): "
-            "High-contrast Rich Yellow-Gold & Jet-Black Ink Ultimate Tornadoes (fixed alpha blowout); "
-            "FK sword-tip synchronized Basic Attack 1/2/3 slash timing, tilt, & swing direction; "
-            "Fluid athletic wall-walk, dynamic wall-jumps & 3-phase Ult, authentic Edras Home/Rest Lobby; "
-            "Official Watermark-Free Animated Moving Loading Screen & Splash Art (original Ling skill icons preserved); "
-            "100% Pure Yellow/Light-Form VO (+9dB, zero Dark VO), +7.5dB Golden Phoenix Bird Cries & Cyan Finch Wall-Jump Chirps."
+            "v3.6.0-f3b (Fase 3B - Lobby Hero Viewer AAA Overhaul: 5-Finger Hands, 3D Face & Facial Rig, "
+            "14 DynamicBonesV2_New Interactive Swipe Physics, Fluid Hair/Robe Waves & Seamless Breathing Loop): "
+            "Transplanted official Moonton AAA 5-finger hands (462v/902t/15 finger bones per hand) with watertight wrist bridges, "
+            "preserved L-hand gold bracer & gold/crimson-trimmed fingerless R-hand warrior glove; "
+            "sculpted 3D facial anatomy (orbital sockets, brow ridge, nose/nostrils/philtrum, 3D lips & chin) + conformal 31-deg "
+            "3D upper eyelid hoods & 13 facial rig bones animating biological blinks, eye micro-saccades, breathing brows & serene expressions; "
+            "enhanced 1024px Lobby face/hand diffuse, jewel amber eyes, wet eye roughness (0.08), satin lips (0.28) & fresh 24.6k Cycles 3D AO; "
+            "attached 14 tuned MLBB DynamicBonesV2_New physics chains (Hair x4, Back Cloak x1, Robe Skirts x6, Sleeve Streamers x2, Tassel x1) "
+            "with ultra-low m_Inert (0.01..0.03) so hair & robes dynamically trail and billow with player swipe/drag; "
+            "fixed Dummy001 4.033s freeze bug and built 100% seamless 4.800s C1-cyclic breathing + phase-cascaded silk wind loop."
         ),
         "assets": assets,
     }

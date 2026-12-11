@@ -1,25 +1,17 @@
-"""Build Single-Form Edras Light (TongShuai Golden Phoenix & Ink-Wash) Battle Bundles for MLBB Ling (zeo).
+"""Build 3-Form Edras Ultimate-Switching Battle Bundles for MLBB Ling (zeo).
 
 Produces:
-  - skins/LingEdras/Art/android/h/hero_zeo_skin.unity3d         (HD Blender-remastered TongShuai + ETC2 HD textures)
-  - skins/LingEdras/Art/android/h/hero_zeo_skin_extlow_add.unity3d (Lightweight _Mid TongShuai + ETC2 textures)
+  - skins/LingEdras/Art/android/h/hero_zeo_skin.unity3d          (3-Form HD 512px ETC2 PBR)
+  - skins/LingEdras/Art/android/h/hero_zeo_skin_extlow_add.unity3d (3-Form Lightweight 256px ETC2)
 
-Architecture (Unity 2019.4.33f1 ARM64 byte-exact, v3.0.0 Single-Form):
-  - Donor template: extracted_heroes/zeo_skin09/Art/android/h/hero_zeo_skin09_add.unity3d
-  - Single-Rig Prefab under hero_zeo_skin (Animator + ObjectOption2):
-      * Form_TongShuai (scale 0.89): full TongShuai rig + 4 SMRs (2 HD PBR + 2 _EF; KuangBao fully removed)
-      * Genuine Generic Avatar (`fbx_zeo_edrasAvatar`) covering EVERY Transform under hero_zeo_skin
-        with exact 0-byte-error `m_AvatarSize = 384 + 112*n + (0,4,-8,-4)[n%4]`
-      * Exact `m_BoneNameHashes`, `m_RootBoneNameHash`, and per-bone `m_BonesAABB` on every Mesh
-      * Only the 2 PBR hero GameObjects registered in ObjectOption2.renderObject[] (matching donor zeo_skin09)
-  - Native Unity Mecanim 24-State Single-Form AnimatorController (param `int action`):
-      * Clean 2-entry m_SelectorStateConstantArray (Entry -> 0, Exit -> 30000)
-      * Exact 0-byte-error `m_ControllerSize = 612 + 296*S + 80*T + 32*C`
-      * Ultimate (`skill3`, action=30): composite Spell3A (upright sword channel in mid-air) -> Spell3B (golden slam)
-        synced to Ling's native vertical leap curve (`hero_zeo.unity3d`)
-      * Automatic DenseClip / ConstantClip separation (strictly sorted [Pos,Rot,Scale,Float])
-      * Exact 0-byte-error `m_MuscleClipSize = exact_serialized(m_MuscleClip) + 388`
-  - Android-native ETC2_RGBA8 (diffuse) / ETC2_RGB (PBR) textures (fast, crisp, low VRAM)
+Form Progression (Native Unity 2019.4.33f1 ARM64 71-State Mecanim FSM on `int action`):
+  - Initial / Pre-Ultimate: Form A (`Form_PuTong` — Li Xin Flawless bertopi, 23 non-ult states)
+  - Ultimate #1 (`action == 30`): switches permanently to Form B (`Form_TongShuai` — kuning phoenix, 24 states)
+  - Ultimate #2 (`action == 30`): switches permanently to Form C (`Form_KuangBao` — merah naga, 24 states)
+  - Ultimate #3+ (`action == 30`): alternates Form B -> Form C -> Form B -> Form C ... for the rest of the match
+  - Zero double-triggering (B_skill3 & C_skill3 have no outgoing `action == 30` transition)
+  - Instant 0.0s form-swap transition + dual visibility lock (`localScale` 0.89 vs 0.0001 AND `SMR.m_Enabled` 1 vs 0)
+  - Exact 0-byte-error `m_AvatarSize`, `m_ControllerSize`, and `m_MuscleClipSize`
 """
 from __future__ import annotations
 
@@ -41,17 +33,21 @@ from PIL import Image, ImageChops, ImageEnhance, ImageFilter
 
 BASE = Path("/home/marenyole/Projects/mlskinpatcher")
 EXTRACT_DIR = BASE / "work/edras_extract"
+PBR_FASE1_DIR = EXTRACT_DIR / "tongshuai/pbr_fase1"
+PBR_FASE2_DIR = EXTRACT_DIR / "tongshuai/pbr_fase2"
+TEX_FASE2_DIR = EXTRACT_DIR / "tongshuai/tex_fase2"
 DONOR_BATTLE = BASE / "extracted_heroes/zeo_skin09/Art/android/h/hero_zeo_skin09_add.unity3d"
+DONOR_BLENDED_ML = BASE / "extracted_heroes/zeo_skin06/Art/android/z/Zeo_attack_hit_skin06_add.unity3d"
 ZEO_BASE_ANIMS = BASE / "extracted_heroes/zeo_base/Art/android/h/hero_zeo.unity3d"
 OUT_H_DIR = BASE / "skins/LingEdras/Art/android/h"
+MLBB_SHADER_BLENDED_PID = -3385657282414560816
 
 CRC_ENABLED = zlib.crc32(b"m_Enabled") & 0xFFFFFFFF  # 3305885265
 TYPE_TRANSFORM = 4
 TYPE_SMR = 137
 
-# All 24 MLBB Ling action codes (Single-Form TongShuai Light, v3.3.0 dynamic fluid animations)
-# Tuple: (action_code, state_name, loop, target_duration_sec, ts_clip, vertical_src, t_start_frac, t_end_frac, vert_mode)
-# vert_mode: "add" (add dy to clip Y), "abs" (set Y = 1.06 + dy for aerial clips), "bob" (add 0.35*dy for wall walk)
+# Form B (TongShuai — Kuning Phoenix): all 24 MLBB Ling action codes
+# Tuple: (action_code, state_name, loop, target_duration_sec, clip_name, vertical_src, t_start_frac, t_end_frac, vert_mode)
 LING_ACTION_SPEC: list[tuple[int, str, bool, float, str, str | None, float, float, str]] = [
     (70,  "fight_idle", True,  1.667, "Idle",            None,       0.00, 1.00, "add"),
     (90,  "dead",       False, 2.400, "Dead",            None,       0.00, 1.00, "add"),
@@ -59,30 +55,79 @@ LING_ACTION_SPEC: list[tuple[int, str, bool, float, str, str | None, float, floa
     (904, "landing",    False, 1.200, "Born",            None,       0.24, 0.98, "add"),
     (905, "birth",      False, 1.200, "Born",            None,       0.24, 0.98, "add"),
     (91,  "verigo",     True,  1.800, "Stun",            None,       0.00, 1.00, "add"),
-    # Crisp Basic Attacks (trimmed dead recovery tails so combos & high Attack Speed feel razor-sharp)
     (61,  "attack1",    False, 1.250, "Atk1",            None,       0.02, 0.74, "add"),
     (62,  "attack2",    False, 1.250, "Atk2",            None,       0.03, 0.76, "add"),
     (63,  "attack3",    False, 1.200, "Atk3",            None,       0.06, 0.72, "add"),
-    # Snappy Enhanced Strikes immediately after Skill 2 (instant frame-0 swing, zero sluggish recovery)
     (64,  "attack4",    False, 0.650, "Atk4",            None,       0.06, 0.50, "add"),
     (642, "attack4_2",  False, 0.650, "Spell3B",         None,       0.02, 0.48, "add"),
-    # Dynamic Acrobatic Wall Jumps (high-energy spinning aerial vaults synced 1:1 to Ling's exact leap heights!)
     (10,  "skill1",     False, 1.150, "KRun_TRun_End",   "skill1",   0.00, 0.92, "abs"),
     (12,  "skill1_2",   False, 1.150, "KIdle_TIdle_End", "skill1_2", 0.00, 0.90, "abs"),
     (14,  "skill1_4",   False, 1.200, "Spell1B",         "skill1_4", 0.00, 0.95, "abs"),
-    # Ultra-Responsive Skill 2 Spam & Wall-Dive Slam (single clean slash per cast, zero 3x-jitter!)
     (21,  "skill2_1",   False, 0.580, "Spell1B",         None,       0.02, 0.58, "add"),
     (22,  "skill2_2",   False, 0.580, "Spell2",          None,       0.05, 0.27, "add"),
     (23,  "skill2_3",   False, 0.400, "Spell1B_Run",     None,       0.00, 1.00, "add"),
     (24,  "skill2_4",   False, 0.780, "Spell3B",         "skill2_4", 0.02, 0.68, "add"),
     (25,  "skill2_5",   False, 0.580, "Spell2",          None,       0.35, 0.57, "add"),
-    # Dynamic 3-Phase Choreographed Ultimate (Aerial Spin Launch -> Sweeping Phoenix Flourish -> Explosive Slam!)
     (30,  "skill3",     False, 2.000, "Spell3A",         "skill3",   0.00, 1.00, "abs"),
-    # Smooth Locomotion & True Athletic Wall-Walk (Run_C real running stride instead of frozen RunJ statue!)
     (80,  "run",        True,  0.800, "Run",             None,       0.00, 1.00, "add"),
     (89,  "fastrun",    True,  0.633, "Run_C",           None,       0.00, 1.00, "add"),
     (81,  "run2",       True,  0.867, "Run_C",           "run2",     0.00, 1.00, "bob"),
     (82,  "run3",       True,  0.767, "Run_C",           None,       0.00, 1.00, "add"),
+]
+
+# Form A (PuTong — Bertopi): 23 non-Ultimate states (first Ult action==30 transitions directly to Form B B_skill3!)
+PUTONG_ACTION_SPEC: list[tuple[int, str, bool, float, str, str | None, float, float, str]] = [
+    (70,  "fight_idle", True,  1.667, "Idle",       None,       0.00, 1.00, "add"),
+    (90,  "dead",       False, 2.000, "Dead",       None,       0.00, 1.00, "add"),
+    (903, "recall",     False, 5.000, "Home",       None,       0.00, 0.80, "add"),
+    (904, "landing",    False, 1.200, "Born",       None,       0.15, 0.98, "add"),
+    (905, "birth",      False, 1.200, "Born",       None,       0.15, 0.98, "add"),
+    (91,  "verigo",     True,  1.800, "Stun",       None,       0.00, 1.00, "add"),
+    (61,  "attack1",    False, 1.250, "Atk1",       None,       0.02, 0.72, "add"),
+    (62,  "attack2",    False, 1.250, "Atk2",       None,       0.03, 0.74, "add"),
+    (63,  "attack3",    False, 1.200, "Atk3",       None,       0.05, 0.72, "add"),
+    (64,  "attack4",    False, 0.650, "Atk1_Run",   None,       0.02, 0.72, "add"),
+    (642, "attack4_2",  False, 0.650, "Atk3_Run",   None,       0.02, 0.72, "add"),
+    (10,  "skill1",     False, 1.150, "Spell1",     "skill1",   0.00, 0.92, "abs"),
+    (12,  "skill1_2",   False, 1.150, "Spell1_Run", "skill1_2", 0.00, 0.92, "abs"),
+    (14,  "skill1_4",   False, 1.200, "Spell2",     "skill1_4", 0.00, 0.90, "abs"),
+    (21,  "skill2_1",   False, 0.580, "Spell1",     None,       0.05, 0.62, "add"),
+    (22,  "skill2_2",   False, 0.580, "Spell2",     None,       0.05, 0.55, "add"),
+    (23,  "skill2_3",   False, 0.420, "Spell1_Run", None,       0.00, 0.85, "add"),
+    (24,  "skill2_4",   False, 0.780, "Spell2_run", "skill2_4", 0.05, 0.72, "add"),
+    (25,  "skill2_5",   False, 0.580, "Atk2_Run",   None,       0.04, 0.72, "add"),
+    (80,  "run",        True,  0.733, "Run",        None,       0.00, 1.00, "add"),
+    (89,  "fastrun",    True,  0.633, "Run",        None,       0.00, 1.00, "add"),
+    (81,  "run2",       True,  0.767, "Run",        "run2",     0.00, 1.00, "bob"),
+    (82,  "run3",       True,  0.700, "Run",        None,       0.00, 1.00, "add"),
+]
+
+# Form C (KuangBao — Merah Naga): all 24 MLBB Ling action codes
+KUANGBAO_ACTION_SPEC: list[tuple[int, str, bool, float, str, str | None, float, float, str]] = [
+    (70,  "fight_idle", True,  1.667, "Idle",             None,       0.00, 1.00, "add"),
+    (90,  "dead",       False, 2.600, "Dead",             None,       0.00, 0.85, "add"),
+    (903, "recall",     False, 5.000, "Home",             None,       0.00, 0.80, "add"),
+    (904, "landing",    False, 1.200, "Tldle_Kldle_End",  None,       0.15, 0.98, "add"),
+    (905, "birth",      False, 1.200, "Tldle_Kldle_End",  None,       0.15, 0.98, "add"),
+    (91,  "verigo",     True,  1.800, "Stun",             None,       0.00, 1.00, "add"),
+    (61,  "attack1",    False, 1.250, "Atk1",             None,       0.02, 0.72, "add"),
+    (62,  "attack2",    False, 1.250, "Atk2",             None,       0.03, 0.74, "add"),
+    (63,  "attack3",    False, 1.200, "Atk3",             None,       0.05, 0.72, "add"),
+    (64,  "attack4",    False, 0.650, "Spell1_Idle_Atk1", None,       0.04, 0.70, "add"),
+    (642, "attack4_2",  False, 0.650, "Spell1_Idle_Atk2", None,       0.04, 0.70, "add"),
+    (10,  "skill1",     False, 1.150, "TRun_KRun_End",    "skill1",   0.00, 0.92, "abs"),
+    (12,  "skill1_2",   False, 1.150, "Tldle_Kldle_End",  "skill1_2", 0.00, 0.90, "abs"),
+    (14,  "skill1_4",   False, 1.200, "Spell1_Run_End",   "skill1_4", 0.00, 0.92, "abs"),
+    (21,  "skill2_1",   False, 0.580, "Spell1_Run_Atk1",  None,       0.02, 0.68, "add"),
+    (22,  "skill2_2",   False, 0.580, "Spell2_Run",       None,       0.04, 0.62, "add"),
+    (23,  "skill2_3",   False, 0.420, "Spell1_Run_Atk2",  None,       0.02, 0.68, "add"),
+    (24,  "skill2_4",   False, 0.780, "Spell3_Run",       "skill2_4", 0.05, 0.72, "add"),
+    (25,  "skill2_5",   False, 0.580, "Spell2",           None,       0.05, 0.48, "add"),
+    (30,  "skill3",     False, 2.000, "Spell3_Idle",      "skill3",   0.00, 1.00, "abs"),
+    (80,  "run",        True,  0.733, "Run",              None,       0.00, 1.00, "add"),
+    (89,  "fastrun",    True,  0.633, "Run",              None,       0.00, 1.00, "add"),
+    (81,  "run2",       True,  0.767, "Run",              "run2",     0.00, 1.00, "bob"),
+    (82,  "run3",       True,  0.700, "Run",              None,       0.00, 1.00, "add"),
 ]
 
 
@@ -159,25 +204,228 @@ def compute_tangents_simple(verts, normals):
     return out
 
 
+def partition_alpha_mid_triangles(
+    mdata: dict,
+    bone_names: list[str],
+    split_hair: bool = True,
+) -> list[tuple[str, list[list[int]]]]:
+    """Partition 50704_LiXinTongShuai_Alpha_Mid triangles into clean material submeshes
+    WITHOUT altering any vertex position, bone name, skeleton hierarchy, or skinning weight:
+      - 'solid': Opaque metallic PBR + RGB Emissive (Greatsword + Ruby Orb + Jade Tassel + Gold Ornaments)
+      - 'hair' : Anisotropic Hair shader (Bone_Hair_01..16 + Head hair crown/bangs/braid; Lobby only)
+      - 'alpha': Translucent Alpha-Blended shader (Back Cloak Bone_Cloak_01..04 + Floating Ink Sword Wings
+                 Bone_Weapon_07/08 + Head alpha earring card)
+    """
+    uvs = mdata["uv0"]
+    bidx = mdata["bone_indices"]
+    solid_tris: list[list[int]] = []
+    hair_tris: list[list[int]] = []
+    alpha_tris: list[list[int]] = []
+
+    for t in mdata["triangles"]:
+        bn = bone_names[bidx[t[0]][0]] if bidx[t[0]][0] < len(bone_names) else ""
+        cu = (uvs[t[0]][0] + uvs[t[1]][0] + uvs[t[2]][0]) / 3.0
+        cv = (uvs[t[0]][1] + uvs[t[1]][1] + uvs[t[2]][1]) / 3.0
+
+        is_alpha = (
+            bn.startswith("Bone_Cloak_")
+            or bn in ("Bone_Weapon_07", "Bone_Weapon_08")
+            or (bn == "Bip001 Head" and 0.36 <= cu <= 0.44 and 0.65 <= cv <= 0.80)
+        )
+        if is_alpha:
+            alpha_tris.append(t)
+            continue
+
+        is_hair = (
+            bn.startswith("Bone_Hair_")
+            or (
+                bn == "Bip001 Head"
+                and (
+                    (cv > 0.74 and cu > 0.28)
+                    or (cv < 0.14 and cu > 0.35)
+                    or (0.37 <= cu <= 0.53 and 0.12 <= cv <= 0.70)
+                )
+            )
+        )
+        if split_hair and is_hair:
+            hair_tris.append(t)
+        else:
+            solid_tris.append(t)
+
+    groups: list[tuple[str, list[list[int]]]] = []
+    if solid_tris:
+        groups.append(("solid", solid_tris))
+    if hair_tris:
+        groups.append(("hair", hair_tris))
+    if alpha_tris:
+        groups.append(("alpha", alpha_tris))
+    return groups
+
+
+def smooth_mirrored_seam_normals(mdata: dict, cos_thresh: float = 0.42) -> dict:
+    """Average vertex normals across colocated UV/mirror seam vertices (removes hard vertical face crease
+    while preserving sharp mechanical/armor edges > ~65 degrees)."""
+    verts = mdata["vertices"]
+    norms = mdata.get("normals") or []
+    if len(norms) != len(verts):
+        return mdata
+    buckets: dict[tuple[int, int, int], list[int]] = {}
+    for i, v in enumerate(verts):
+        k = (round(v[0] * 2000), round(v[1] * 2000), round(v[2] * 2000))
+        buckets.setdefault(k, []).append(i)
+    new_norms = [list(n) for n in norms]
+    for idxs in buckets.values():
+        if len(idxs) < 2:
+            continue
+        for i in idxs:
+            ni = norms[i]
+            ax, ay, az = ni[0], ni[1], ni[2]
+            for j in idxs:
+                if j == i:
+                    continue
+                nj = norms[j]
+                if ni[0]*nj[0] + ni[1]*nj[1] + ni[2]*nj[2] >= cos_thresh:
+                    ax += nj[0]; ay += nj[1]; az += nj[2]
+            ln = math.sqrt(ax*ax + ay*ay + az*az)
+            if ln > 1e-6:
+                new_norms[i] = [ax / ln, ay / ln, az / ln]
+    out = dict(mdata)
+    out["normals"] = new_norms
+    return out
+
+
+def partition_putong_weapon_triangles(
+    mdata: dict,
+    bone_names: list[str],
+    split_hair: bool = False,
+) -> list[tuple[str, list[list[int]]]]:
+    """Partition 50704_LiXinPuTong_Weapon_Mid triangles into clean material submeshes:
+      - 'alpha': Translucent ink-wash Back Cloak (Bone_Cloak_*) & alpha-cutout mist/veil edges (<245 alpha)
+      - 'hair' : Dark braided ponytail & side hair (Bone_Hair_*, Lobby only when split_hair=True)
+      - 'solid': Opaque PBR bamboo/ink hat crown, shoulder armor, wrapped jade greatsword
+    """
+    uvs = mdata["uv0"]
+    bidx = mdata["bone_indices"]
+    alpha_img = None
+    tex_dict = mdata["materials"][0]["textures"] if mdata.get("materials") else {}
+    if "_MainTex" in tex_dict and Path(tex_dict["_MainTex"]["file"]).exists():
+        alpha_img = Image.open(tex_dict["_MainTex"]["file"]).convert("RGBA")
+        aw, ah = alpha_img.size
+        apx = alpha_img.load()
+
+    solid_tris: list[list[int]] = []
+    hair_tris: list[list[int]] = []
+    alpha_tris: list[list[int]] = []
+
+    for t in mdata["triangles"]:
+        bn = bone_names[bidx[t[0]][0]] if bidx[t[0]][0] < len(bone_names) else ""
+        is_alpha = bn.startswith("Bone_Cloak_")
+        if not is_alpha and alpha_img is not None:
+            cu = (uvs[t[0]][0] + uvs[t[1]][0] + uvs[t[2]][0]) / 3.0
+            cv = (uvs[t[0]][1] + uvs[t[1]][1] + uvs[t[2]][1]) / 3.0
+            x = max(0, min(aw - 1, int(cu * aw)))
+            y = max(0, min(ah - 1, int((1.0 - cv) * ah)))
+            if apx[x, y][3] < 245:
+                is_alpha = True
+        if is_alpha:
+            alpha_tris.append(t)
+        elif split_hair and bn.startswith("Bone_Hair_"):
+            hair_tris.append(t)
+        else:
+            solid_tris.append(t)
+
+    groups: list[tuple[str, list[list[int]]]] = []
+    if solid_tris:
+        groups.append(("solid", solid_tris))
+    if hair_tris:
+        groups.append(("hair", hair_tris))
+    if alpha_tris:
+        groups.append(("alpha", alpha_tris))
+    return groups
+
+
 def build_unity2019_mesh_tt(
     tmpl_mesh_tt: dict,
     mesh_name: str,
     mdata: dict,
     bone_names: list[str] | None = None,
     root_bone_name: str = "",
+    submesh_tris: list[list[list[int]]] | None = None,
 ) -> dict:
-    """Build a 100% native Unity 2019.4.33f1 Mesh typetree (with exact m_BoneNameHashes & m_BonesAABB)."""
+    """Build a 100% native Unity 2019.4.33f1 Mesh typetree (supports single or disjoint multi-submesh layout
+    matching Unity FBX import, with exact m_BoneNameHashes & m_BonesAABB)."""
     tt = copy.deepcopy(tmpl_mesh_tt)
-    verts = mdata["vertices"]
-    n_verts = len(verts)
-    normals = mdata["normals"] if len(mdata["normals"]) == n_verts else [[0.0, 1.0, 0.0]] * n_verts
-    tangents = mdata["tangents"] if len(mdata["tangents"]) == n_verts else compute_tangents_simple(verts, normals)
-    uv0 = mdata["uv0"] if len(mdata["uv0"]) == n_verts else [[0.0, 0.0]] * n_verts
-    weights = mdata["bone_weights"] if len(mdata["bone_weights"]) == n_verts else [[1.0, 0.0, 0.0, 0.0]] * n_verts
-    indices = mdata["bone_indices"] if len(mdata["bone_indices"]) == n_verts else [[0, 0, 0, 0]] * n_verts
-    tris = mdata["triangles"]
+    src_verts = mdata["vertices"]
+    n_src = len(src_verts)
+    src_normals = mdata["normals"] if len(mdata["normals"]) == n_src else [[0.0, 1.0, 0.0]] * n_src
+    src_tangents = mdata["tangents"] if len(mdata["tangents"]) == n_src else compute_tangents_simple(src_verts, src_normals)
+    src_uv0 = mdata["uv0"] if len(mdata["uv0"]) == n_src else [[0.0, 0.0]] * n_src
+    src_weights = mdata["bone_weights"] if len(mdata["bone_weights"]) == n_src else [[1.0, 0.0, 0.0, 0.0]] * n_src
+    src_indices = mdata["bone_indices"] if len(mdata["bone_indices"]) == n_src else [[0, 0, 0, 0]] * n_src
     bind_poses = mdata["bind_poses"]
     n_bones = len(bind_poses)
+
+    # Multi-submesh disjoint vertex-block layout (exact match to official MLBB Unity 2019.4.33f1 meshes!)
+    if submesh_tris is not None and len(submesh_tris) > 1:
+        verts: list[list[float]] = []
+        normals: list[list[float]] = []
+        tangents: list[list[float]] = []
+        uv0: list[list[float]] = []
+        weights: list[list[float]] = []
+        indices: list[list[int]] = []
+        all_tris: list[list[int]] = []
+        sm_entries: list[dict] = []
+
+        byte_off = 0
+        for sm_tlist in submesh_tris:
+            first_v = len(verts)
+            vmap: dict[int, int] = {}
+            sm_xs, sm_ys, sm_zs = [], [], []
+            for t in sm_tlist:
+                remapped = []
+                for old_vi in t:
+                    nv = vmap.get(old_vi)
+                    if nv is None:
+                        nv = len(verts)
+                        vmap[old_vi] = nv
+                        v = src_verts[old_vi]
+                        verts.append(v)
+                        normals.append(src_normals[old_vi])
+                        tangents.append(src_tangents[old_vi])
+                        uv0.append(src_uv0[old_vi])
+                        weights.append(src_weights[old_vi])
+                        indices.append(src_indices[old_vi])
+                        sm_xs.append(v[0]); sm_ys.append(v[1]); sm_zs.append(v[2])
+                    remapped.append(nv)
+                all_tris.append(remapped)
+            v_cnt = len(verts) - first_v
+            sm_aabb = {
+                "m_Center": {"x": (min(sm_xs)+max(sm_xs))*0.5, "y": (min(sm_ys)+max(sm_ys))*0.5, "z": (min(sm_zs)+max(sm_zs))*0.5},
+                "m_Extent": {"x": max(0.01, (max(sm_xs)-min(sm_xs))*0.5), "y": max(0.01, (max(sm_ys)-min(sm_ys))*0.5), "z": max(0.01, (max(sm_zs)-min(sm_zs))*0.5)},
+            }
+            sm_entries.append({
+                "firstByte": byte_off,
+                "indexCount": len(sm_tlist) * 3,
+                "topology": 0,
+                "baseVertex": 0,
+                "firstVertex": first_v,
+                "vertexCount": v_cnt,
+                "localAABB": sm_aabb,
+            })
+            byte_off += len(sm_tlist) * 6
+        tris = all_tris
+        n_verts = len(verts)
+        assert n_verts < 65535, f"Multi-submesh {mesh_name} exceeded UInt16 max verts: {n_verts}"
+    else:
+        verts = src_verts
+        normals = src_normals
+        tangents = src_tangents
+        uv0 = src_uv0
+        weights = src_weights
+        indices = src_indices
+        tris = submesh_tris[0] if (submesh_tris and len(submesh_tris) == 1) else mdata["triangles"]
+        n_verts = len(verts)
+        sm_entries = None
 
     # Normalize weights & clamp indices safely
     max_bone = max(0, n_bones - 1)
@@ -288,7 +536,7 @@ def build_unity2019_mesh_tt(
     }
 
     tt["m_Name"] = mesh_name
-    tt["m_SubMeshes"] = [{
+    tt["m_SubMeshes"] = sm_entries if sm_entries is not None else [{
         "firstByte": 0,
         "indexCount": len(tris) * 3,
         "topology": 0,
@@ -477,20 +725,14 @@ def derive_specular_map(diffuse_hd: Image.Image, metal_smooth_path: str | None, 
 
 
 def upscale_hd_texture(pil_img: Image.Image, target_size: tuple[int, int] = (512, 512), sharpen_percent: int = 80) -> Image.Image:
-    """Pixel-exact smooth anime/PBR HD texture remastering (zero UV drift, zero grainy roughness!):
-      - Removes 256x256 DXT/ASTC blockiness smoothly while preserving crisp edge silhouettes
-      - Progressive 2x Lanczos upscaling with gentle edge-only clarity (no harsh halos on skin/robes)
+    """Pixel-exact HD texture upscaling (Fase 2: pre-blur GaussianBlur REMOVED so 256px details stay crisp!).
+      - ZERO pre-blur on 256x256 sources
+      - Progressive 2x Lanczos upscaling with clean edge clarity
       - Balanced natural color & contrast polish for MLBB studio lighting
     """
     rgba = pil_img.convert("RGBA")
     r, g, b, a = rgba.split()
     rgb = Image.merge("RGB", (r, g, b))
-
-    # Smooth out 256x256 compression block noise on flat skin/cloth while preserving line-art edges
-    if rgb.size[0] <= 256:
-        sm = rgb.filter(ImageFilter.GaussianBlur(radius=0.85))
-        edges = rgb.convert("L").filter(ImageFilter.FIND_EDGES).point(lambda p: min(255, int(p * 2.5)))
-        rgb = Image.composite(rgb, sm, edges)
 
     cur_w, cur_h = rgb.size
     tw, th = target_size
@@ -498,13 +740,12 @@ def upscale_hd_texture(pil_img: Image.Image, target_size: tuple[int, int] = (512
         cur_w *= 2
         cur_h *= 2
         rgb = rgb.resize((cur_w, cur_h), Image.LANCZOS)
-        rgb = rgb.filter(ImageFilter.UnsharpMask(radius=1.0, percent=40, threshold=4))
+        rgb = rgb.filter(ImageFilter.UnsharpMask(radius=1.0, percent=40, threshold=3))
 
     if rgb.size != (tw, th):
         rgb = rgb.resize((tw, th), Image.LANCZOS)
 
-    # Gentle edge-only polish (high threshold keeps skin & robes silky smooth, crisp on armor lines)
-    rgb = rgb.filter(ImageFilter.UnsharpMask(radius=1.15, percent=sharpen_percent, threshold=4))
+    rgb = rgb.filter(ImageFilter.UnsharpMask(radius=1.10, percent=sharpen_percent, threshold=3))
     rgb = ImageEnhance.Contrast(rgb).enhance(1.04)
     rgb = ImageEnhance.Color(rgb).enhance(1.05)
 
@@ -1009,20 +1250,47 @@ def build_light_ult_clip(
     return ref_bindings, out_frames
 
 
-def build_single_form_controller(
+def build_three_form_controller(
     tmpl_ctrl_tt: dict,
     clip_pids: list[int],
-    state_specs: list[tuple[int, str, bool]],
+    bank_a_specs: list[tuple[int, str, bool]],
+    bank_b_specs: list[tuple[int, str, bool]],
+    bank_c_specs: list[tuple[int, str, bool]],
 ) -> dict:
-    """Construct clean 24-state Native Unity Mecanim AnimatorController (Single-Form TongShuai).
-    Clean 2-entry m_SelectorStateConstantArray + exact 0-byte-error m_ControllerSize.
+    """Construct 71-state Native Unity Mecanim 3-Form Ultimate-Switching AnimatorController:
+      - Bank A (Form A PuTong bertopi): 23 non-ult states (Entry -> fight_idle).
+        Any Bank A state on `action == 30` transitions immediately (0.0s) to Bank B `B_skill3`.
+      - Bank B (Form B TongShuai kuning phoenix): 24 states (`B_*`).
+        Any non-ult Bank B state on `action == 30` transitions immediately (0.0s) to Bank C `C_skill3`.
+        `B_skill3` transitions ONLY to non-ult Bank B states (no `action == 30` self/cross retrigger).
+      - Bank C (Form C KuangBao merah naga): 24 states (`C_*`).
+        Any non-ult Bank C state on `action == 30` transitions immediately (0.0s) to Bank B `B_skill3`.
+        `C_skill3` transitions ONLY to non-ult Bank C states (no `action == 30` self/cross retrigger).
+    Exact 0-byte-error m_ControllerSize = 612 + 296*S + 80*T + 32*C.
     """
     tt = copy.deepcopy(tmpl_ctrl_tt)
     tt["m_Name"] = "fbx_zeo_edras"
-    n = len(state_specs)
-    assert len(clip_pids) == n
 
+    all_states: list[tuple[str, int, str, bool]] = []
+    for code, name, is_loop in bank_a_specs:
+        assert code != 30, "Bank A must not contain skill3 (Ult #1 goes directly to Bank B)"
+        all_states.append(("A", code, name, is_loop))
+    for code, name, is_loop in bank_b_specs:
+        all_states.append(("B", code, f"B_{name}", is_loop))
+    for code, name, is_loop in bank_c_specs:
+        all_states.append(("C", code, f"C_{name}", is_loop))
+
+    n = len(all_states)
+    assert len(clip_pids) == n, f"clip_pids({len(clip_pids)}) != total_states({n})"
     tt["m_AnimationClips"] = [{"m_FileID": 0, "m_PathID": pid} for pid in clip_pids]
+
+    idx_b_ult = next(i for i, (bk, code, _, _) in enumerate(all_states) if bk == "B" and code == 30)
+    idx_c_ult = next(i for i, (bk, code, _, _) in enumerate(all_states) if bk == "C" and code == 30)
+    bank_indices = {
+        "A": [i for i, (bk, _, _, _) in enumerate(all_states) if bk == "A"],
+        "B": [i for i, (bk, _, _, _) in enumerate(all_states) if bk == "B"],
+        "C": [i for i, (bk, _, _, _) in enumerate(all_states) if bk == "C"],
+    }
 
     sm0 = tt["m_Controller"]["m_StateMachineArray"][0]["data"]
     tmpl_state = copy.deepcopy(sm0["m_StateConstantArray"][0]["data"])
@@ -1038,9 +1306,9 @@ def build_single_form_controller(
         crc32_u32("fbx_zeo_edras"): "fbx_zeo_edras",
     }
 
-    state_names: list[str] = [name for _, name, _ in state_specs]
+    state_names: list[str] = [s[2] for s in all_states]
 
-    def make_transition(src_full: str, dst_idx: int, action_code: int) -> dict:
+    def make_transition(src_full: str, dst_idx: int, action_code: int, instant: bool = False) -> dict:
         tr = copy.deepcopy(tmpl_trans)
         dst_full = f"{layer_name}.{state_names[dst_idx]}"
         t_key = f"{src_full} -> {dst_full}"
@@ -1058,14 +1326,16 @@ def build_single_form_controller(
         tr["m_FullPathID"] = tid
         tr["m_ID"] = tid
         tr["m_UserID"] = 0
-        # Ultra-responsive transitions so spamming Skill 2 & weaving Basic Attacks has zero animation lag!
-        dst_name = state_names[dst_idx]
-        if dst_name.startswith("skill2_") or dst_name in ("attack4", "attack4_2"):
-            tr["m_TransitionDuration"] = 0.025
-        elif dst_name.startswith("attack") or dst_name in ("fight_idle", "run", "fastrun", "run2", "run3"):
-            tr["m_TransitionDuration"] = 0.04
+        if instant:
+            tr["m_TransitionDuration"] = 0.0
         else:
-            tr["m_TransitionDuration"] = 0.05
+            dst_base = state_names[dst_idx].removeprefix("B_").removeprefix("C_")
+            if dst_base.startswith("skill2_") or dst_base in ("attack4", "attack4_2"):
+                tr["m_TransitionDuration"] = 0.025
+            elif dst_base.startswith("attack") or dst_base in ("fight_idle", "run", "fastrun", "run2", "run3"):
+                tr["m_TransitionDuration"] = 0.04
+            else:
+                tr["m_TransitionDuration"] = 0.05
         tr["m_TransitionOffset"] = 0.0
         tr["m_ExitTime"] = 0.0
         tr["m_HasExitTime"] = False
@@ -1076,10 +1346,8 @@ def build_single_form_controller(
         return {"data": tr}
 
     new_states = []
-    for idx in range(n):
-        code, sname, is_loop = state_specs[idx]
+    for idx, (bank, code, sname, is_loop) in enumerate(all_states):
         sfull = f"{layer_name}.{sname}"
-
         sid = crc32_u32(sname)
         sfid = crc32_u32(sfull)
         tos[sid] = sname
@@ -1104,10 +1372,27 @@ def build_single_form_controller(
         st["m_BlendTreeConstantArray"] = [{"data": bt0}]
 
         trans_list = []
-        for j, (dcode, _, _) in enumerate(state_specs):
+        # 1. Intra-bank transitions for all non-Ult actions (stays inside active form!)
+        for j in bank_indices[bank]:
             if j == idx:
                 continue
-            trans_list.append(make_transition(sfull, j, dcode))
+            dcode = all_states[j][1]
+            if dcode == 30:
+                continue  # Ultimate is handled strictly by cross-bank form-switch rule below
+            trans_list.append(make_transition(sfull, j, dcode, instant=False))
+
+        # 2. Cross-bank Ultimate (`action == 30`) transitions:
+        #    Bank A (any) -> B_skill3 (Form B)
+        #    Bank B (non-ult) -> C_skill3 (Form C)
+        #    Bank C (non-ult) -> B_skill3 (Form B)
+        #    B_skill3 & C_skill3 do NOT have an `action == 30` transition (zero double-trigger!)
+        if code != 30:
+            if bank == "A":
+                trans_list.append(make_transition(sfull, idx_b_ult, 30, instant=True))
+            elif bank == "B":
+                trans_list.append(make_transition(sfull, idx_c_ult, 30, instant=True))
+            elif bank == "C":
+                trans_list.append(make_transition(sfull, idx_b_ult, 30, instant=True))
 
         st["m_TransitionConstantArray"] = trans_list
         new_states.append({"data": st})
@@ -1156,7 +1441,6 @@ def build_single_form_controller(
     }
     tt["m_StateMachineBehaviours"] = []
 
-    # Exact Unity 2019.4.33f1 ARM64 ControllerConstant AssetBlob allocation size (SS=2, ST=2, V=1 int, BN=S)
     num_states = len(new_states)
     num_trans = sum(len(s["data"]["m_TransitionConstantArray"]) for s in new_states)
     num_conds = sum(
@@ -1174,12 +1458,18 @@ def build_battle_bundle(
     prefab_container_key: str,
     root_go_name: str,
     ling_vert_curves: dict[str, list[float]],
+    rig_pt: dict,
+    clips_pt: dict[str, dict],
+    meshes_pt: dict[str, dict],
     rig_ts: dict,
     clips_ts: dict[str, dict],
     meshes_ts: dict[str, dict],
+    rig_kb: dict,
+    clips_kb: dict[str, dict],
+    meshes_kb: dict[str, dict],
     tex_size: tuple[int, int] = (512, 512),
 ):
-    print(f"\n=== Building {out_path.name} ({prefab_container_key}, tex={tex_size[0]}px) ===")
+    print(f"\n=== Building 3-Form {out_path.name} ({prefab_container_key}, tex={tex_size[0]}px) ===")
     env = UnityPy.load(str(DONOR_BATTLE))
     bf = next(iter(env.files.values()))
     sf = [f for f in bf.files.values() if hasattr(f, "objects")][0]
@@ -1192,6 +1482,19 @@ def build_battle_bundle(
     tmpl_clip = next(o for o in sf.objects.values() if o.type.name == "AnimationClip")
     tmpl_mat_pbs = next(o for o in sf.objects.values() if o.type.name == "Material" and o.read().m_Name == "zeo_skin09_pbs")
     tmpl_mat_fx = next(o for o in sf.objects.values() if o.type.name == "Material" and o.read().m_Name == "FX_M_84_skin09_LC_181")
+
+    # Load verified MLBB Blended_ML template (cab-f2f45922, pid=-3385657282414560816, double-sided SrcAlpha OneMinusSrcAlpha)
+    env_bld = UnityPy.load(str(DONOR_BLENDED_ML))
+    sf_bld = [f for f in next(iter(env_bld.files.values())).files.values() if hasattr(f, "objects")][0]
+    tmpl_mat_bld_tt = next(
+        o.read_typetree() for o in sf_bld.objects.values()
+        if o.type.name == "Material" and o.read_typetree()["m_Name"] == "FX_M_84_skin06_KYM_2"
+    )
+    # Find m_FileID of cab-f2f459222c9238e5954e6e42f2874ba6 in DONOR_BATTLE externals
+    f2f4_file_id = next(
+        idx + 1 for idx, ext in enumerate(sf.externals)
+        if "cab-f2f459222c9238e5954e6e42f2874ba6" in ext.path.lower()
+    )
 
     # Record donor textures/materials so we can prune unused donor Ling textures after building
     donor_tex_pids = {pid for pid, o in sf.objects.items() if o.type.name == "Texture2D"}
@@ -1217,8 +1520,11 @@ def build_battle_bundle(
 
     ab_obj = next(o for o in sf.objects.values() if o.type.name == "AssetBundle")
     ab_tt = ab_obj.read_typetree()
-    # CRITICAL: Preserve ALL external (m_FileID != 0) shader/resource entries from donor m_PreloadTable!
+    # CRITICAL: Preserve ALL external (m_FileID != 0) shader/resource entries from donor m_PreloadTable
+    # + register Blended_ML external shader entry for Alpha_Mid translucent Cloak & Ink Sword Wings!
     donor_ext_preloads = [copy.deepcopy(pp) for pp in ab_tt["m_PreloadTable"] if pp["m_FileID"] != 0]
+    if not any(pp["m_FileID"] == f2f4_file_id and pp["m_PathID"] == MLBB_SHADER_BLENDED_PID for pp in donor_ext_preloads):
+        donor_ext_preloads.append({"m_FileID": f2f4_file_id, "m_PathID": MLBB_SHADER_BLENDED_PID})
     outer_go_pid = ab_tt["m_Container"][0][1]["asset"]["m_PathID"]
     outer_go_tt = sf.objects[outer_go_pid].read_typetree()
     outer_tr_pid = next(c["component"]["m_PathID"] for c in outer_go_tt["m_Component"] if sf.objects[c["component"]["m_PathID"]].type.name == "Transform")
@@ -1255,9 +1561,10 @@ def build_battle_bundle(
     white_tex_pid = add_obj(tmpl_tex, build_unity2019_texture_tt(tmpl_tex.read_typetree(), "edras_white_16", Image.new("RGBA", (16, 16), (255, 255, 255, 255))))
     spec_neutral_pid = add_obj(tmpl_tex, build_unity2019_texture_tt(tmpl_tex.read_typetree(), "edras_spec_neutral", Image.new("RGBA", (16, 16), (128, 128, 128, 255))))
 
-    def create_material_for_smr(form_key: str, smr_name: str, mdata: dict) -> int:
+    def create_materials_for_smr(form_key: str, smr_name: str, mdata: dict, submesh_tags: list[str]) -> list[int]:
         tex_dict = mdata["materials"][0]["textures"] if mdata["materials"] else {}
         is_ef = "_EF" in smr_name
+        is_alpha_smr = ("Alpha" in smr_name)
         safe = f"{form_key}_{smr_name}".replace(" ", "_").replace("(", "").replace(")", "")
 
         if not is_ef:
@@ -1265,7 +1572,21 @@ def build_battle_bundle(
             mtt["m_Name"] = f"mat_{safe}"
             main_tex_pid = white_tex_pid
             diff_hd = None
-            if "_MainTex" in tex_dict:
+            use_ts_fase2 = (form_key == "tongshuai")
+            pbr_prefix = "alpha" if is_alpha_smr else "mid"
+            p_diff_v2 = (TEX_FASE2_DIR / f"{pbr_prefix}_diffuse_1024.png") if use_ts_fase2 else None
+            if p_diff_v2 is not None and p_diff_v2.exists():
+                diff_hd = Image.open(p_diff_v2).convert("RGBA")
+                if diff_hd.size != tex_size:
+                    diff_hd = diff_hd.resize(tex_size, Image.LANCZOS)
+                main_tex_pid = add_obj(
+                    tmpl_tex,
+                    build_unity2019_texture_tt(
+                        tmpl_tex.read_typetree(), f"tex_{safe}_d", diff_hd,
+                        TextureFormat.ETC2_RGBA8, color_space=1, aniso=8, generate_mipmaps=True,
+                    ),
+                )
+            elif "_MainTex" in tex_dict:
                 diff_hd = upscale_battle_hd_texture(Image.open(tex_dict["_MainTex"]["file"]), tex_size)
                 main_tex_pid = add_obj(
                     tmpl_tex,
@@ -1274,10 +1595,23 @@ def build_battle_bundle(
                         TextureFormat.ETC2_RGBA8, color_space=1, aniso=8, generate_mipmaps=True,
                     ),
                 )
-            ms_file = tex_dict.get("_MetalSmoothTex", {}).get("file")
-            lt_file = tex_dict.get("_LightTex", {}).get("file")
             aux_sz = (512, 512) if tex_size[0] >= 1024 else (256, 256)
-            ree_im = derive_rough_emissive_env(ms_file, lt_file, aux_sz)
+            pbr_ree_path = None
+            pbr_spec_path = None
+            if use_ts_fase2:
+                pbr_ree_path = PBR_FASE2_DIR / f"{pbr_prefix}_ree.png"
+                if not pbr_ree_path.exists():
+                    pbr_ree_path = PBR_FASE1_DIR / f"{pbr_prefix}_ree.png"
+                pbr_spec_path = PBR_FASE2_DIR / f"{pbr_prefix}_spec.png"
+                if not pbr_spec_path.exists():
+                    pbr_spec_path = PBR_FASE1_DIR / f"{pbr_prefix}_spec.png"
+
+            if pbr_ree_path is not None and pbr_ree_path.exists():
+                ree_im = Image.open(pbr_ree_path).convert("RGBA").resize(aux_sz, Image.LANCZOS)
+            else:
+                ms_file = tex_dict.get("_MetalSmoothTex", {}).get("file")
+                lt_file = tex_dict.get("_LightTex", {}).get("file")
+                ree_im = derive_rough_emissive_env(ms_file, lt_file, aux_sz)
             ree_pid = add_obj(
                 tmpl_tex,
                 build_unity2019_texture_tt(
@@ -1285,8 +1619,19 @@ def build_battle_bundle(
                     TextureFormat.ETC2_RGB, color_space=1, aniso=4, generate_mipmaps=True,
                 ),
             )
+
             spec_pid = spec_neutral_pid
-            if diff_hd is not None:
+            if pbr_spec_path is not None and pbr_spec_path.exists():
+                spec_im = Image.open(pbr_spec_path).convert("RGBA").resize(aux_sz, Image.LANCZOS)
+                spec_pid = add_obj(
+                    tmpl_tex,
+                    build_unity2019_texture_tt(
+                        tmpl_tex.read_typetree(), f"tex_{safe}_spec", spec_im,
+                        TextureFormat.ETC2_RGB, color_space=1, aniso=4, generate_mipmaps=True,
+                    ),
+                )
+            elif diff_hd is not None:
+                ms_file = tex_dict.get("_MetalSmoothTex", {}).get("file")
                 spec_im = derive_specular_map(diff_hd, ms_file, aux_sz)
                 spec_pid = add_obj(
                     tmpl_tex,
@@ -1310,6 +1655,23 @@ def build_battle_bundle(
                 new_tex_envs.append((tk, tv))
             mtt["m_SavedProperties"]["m_TexEnvs"] = new_tex_envs
 
+            # Per-form PBR tuning matching each form's visual identity
+            if form_key == "kuangbao":
+                emi_val, glint_val, rim_val = 2.05, 1.50, 0.95
+                rim_col = {"r": 1.00, "g": 0.42, "b": 0.28, "a": 1.0}
+                glint_col = {"r": 1.00, "g": 0.54, "b": 0.28, "a": 1.0}
+                shadow_col = {"r": 0.16, "g": 0.11, "b": 0.16, "a": 1.0}
+            elif form_key == "putong":
+                emi_val, glint_val, rim_val = 1.35, 1.25, 0.82
+                rim_col = {"r": 0.84, "g": 0.94, "b": 0.96, "a": 1.0}
+                glint_col = {"r": 0.96, "g": 0.90, "b": 0.72, "a": 1.0}
+                shadow_col = {"r": 0.13, "g": 0.16, "b": 0.22, "a": 1.0}
+            else:
+                emi_val, glint_val, rim_val = 1.95, 1.45, 0.90
+                rim_col = {"r": 0.96, "g": 0.94, "b": 0.84, "a": 1.0}
+                glint_col = {"r": 1.00, "g": 0.92, "b": 0.62, "a": 1.0}
+                shadow_col = {"r": 0.14, "g": 0.16, "b": 0.24, "a": 1.0}
+
             float_overrides = {
                 "_EFF_FLU_ON": 0.0,
                 "_EFF_MAP_ON": 0.0,
@@ -1317,36 +1679,60 @@ def build_battle_bundle(
                 "_Flu_Intensity": 0.0,
                 "_LaserIntensity": 0.0,
                 "_LaserBlend": 0.0,
-                "_Glint_Intensity": 0.45,
-                "_MainTexBrightness": 1.08,
-                "_EmiIntensity": 1.35,
-                "_EnvSpecularIntensity": 2.0,
-                "_RimIntensity": 0.72,
-                "_RimPower": 1.6,
+                "_Glint_Intensity": glint_val,
+                "_MainTexBrightness": 0.96,
+                "_EmiIntensity": emi_val,
+                "_EnvSpecularIntensity": 5.5,
+                "_RimIntensity": rim_val,
+                "_RimPower": 1.40,
             }
             mtt["m_SavedProperties"]["m_Floats"] = [
                 (fk, float_overrides.get(fk, fv)) for fk, fv in mtt["m_SavedProperties"]["m_Floats"]
             ]
-            # Replace Neobeast's neon-green _RimColor & _Glint_Color with clean Champagne-Ivory studio battle lighting!
             color_overrides = {
-                "_RimColor": {"r": 1.00, "g": 0.96, "b": 0.84, "a": 1.0},
-                "_Glint_Color": {"r": 1.00, "g": 0.96, "b": 0.80, "a": 1.0},
+                "_RimColor": rim_col,
+                "_Glint_Color": glint_col,
                 "_Flu_Color": {"r": 0.0, "g": 0.0, "b": 0.0, "a": 0.0},
-                "_EnvDiffuseLighting": {"r": 0.34, "g": 0.34, "b": 0.36, "a": 1.0},
-                "_LightColor": {"r": 1.06, "g": 1.04, "b": 1.00, "a": 1.0},
-                "_ShadowColor": {"r": 0.22, "g": 0.23, "b": 0.28, "a": 1.0},
+                "_EnvDiffuseLighting": {"r": 0.21, "g": 0.22, "b": 0.26, "a": 1.0},
+                "_LightColor": {"r": 1.02, "g": 1.01, "b": 0.98, "a": 1.0},
+                "_ShadowColor": shadow_col,
             }
             mtt["m_SavedProperties"]["m_Colors"] = [
                 (ck, color_overrides.get(ck, cv)) for ck, cv in mtt["m_SavedProperties"]["m_Colors"]
             ]
-            # Keep donor's verified precompiled High-Quality PBR keyword combo (with _Flu_Intensity=0 / _Flu_Color=0)
             mtt["m_ShaderKeywords"] = "_EFF_FLU_ON _ML_QUALITY_HIGH_ON"
-            return add_obj(tmpl_mat_pbs, mtt)
+            solid_mat_pid = add_obj(tmpl_mat_pbs, mtt)
+
+            mat_pids: list[int] = []
+            for tag in submesh_tags:
+                if tag == "alpha":
+                    att = copy.deepcopy(tmpl_mat_bld_tt)
+                    att["m_Name"] = f"mat_{safe}_alpha"
+                    att["m_Shader"] = {"m_FileID": f2f4_file_id, "m_PathID": MLBB_SHADER_BLENDED_PID}
+                    att["m_ShaderKeywords"] = ""
+                    att["m_CustomRenderQueue"] = 3000
+                    a_tex_envs = []
+                    for tk, tv in att["m_SavedProperties"]["m_TexEnvs"]:
+                        tv = copy.deepcopy(tv)
+                        if tk in ("_Diffuse", "_MainTex", "_diffuse"):
+                            tv["m_Texture"] = {"m_FileID": 0, "m_PathID": main_tex_pid}
+                        else:
+                            tv["m_Texture"] = {"m_FileID": 0, "m_PathID": 0}
+                        a_tex_envs.append((tk, tv))
+                    att["m_SavedProperties"]["m_TexEnvs"] = a_tex_envs
+                    att["m_SavedProperties"]["m_Colors"] = [
+                        (ck, {"r": 0.94, "g": 0.96, "b": 1.00, "a": 1.0} if ck in ("_Color", "_TintColor", "_DiffuseColor") else cv)
+                        for ck, cv in att["m_SavedProperties"]["m_Colors"]
+                    ]
+                    mat_pids.append(add_obj(tmpl_mat_fx, att))
+                else:
+                    mat_pids.append(solid_mat_pid)
+            return mat_pids
         else:
             mtt = copy.deepcopy(tmpl_mat_fx.read_typetree())
             mtt["m_Name"] = f"mat_{safe}"
             diff_pid = white_tex_pid
-            for key_cand in ("_MainTex", "_MainTex1"):
+            for key_cand in ("_MainTex", "_MainTex1", "_MainTex2"):
                 if key_cand in tex_dict:
                     im = upscale_battle_hd_texture(Image.open(tex_dict[key_cand]["file"]), (256, 256))
                     diff_pid = add_obj(
@@ -1380,18 +1766,34 @@ def build_battle_bundle(
                 new_tex_envs.append((tk, tv))
             mtt["m_SavedProperties"]["m_TexEnvs"] = new_tex_envs
 
-            # Pure Pale Champagne-Gold on hero energy ribbons (zero red/orange skew in _GChannel!)
-            ef_colors = {
-                "_DiffuseColor": {"r": 1.00, "g": 0.94, "b": 0.62, "a": 0.85},
-                "_LeftColor": {"r": 1.00, "g": 0.96, "b": 0.76, "a": 1.0},
-                "_RightColor": {"r": 1.00, "g": 0.92, "b": 0.56, "a": 1.0},
-                "_GChannel": {"r": 1.25, "g": 1.16, "b": 0.72, "a": 1.0},
-                "_DissolveColor": {"r": 1.00, "g": 0.96, "b": 0.78, "a": 1.0},
-            }
+            if form_key == "kuangbao":
+                ef_colors = {
+                    "_DiffuseColor": {"r": 1.00, "g": 0.30, "b": 0.18, "a": 0.85},
+                    "_LeftColor": {"r": 1.00, "g": 0.45, "b": 0.25, "a": 1.0},
+                    "_RightColor": {"r": 0.90, "g": 0.14, "b": 0.12, "a": 1.0},
+                    "_GChannel": {"r": 1.30, "g": 0.35, "b": 0.22, "a": 1.0},
+                    "_DissolveColor": {"r": 1.00, "g": 0.48, "b": 0.28, "a": 1.0},
+                }
+            elif form_key == "putong":
+                ef_colors = {
+                    "_DiffuseColor": {"r": 0.72, "g": 0.94, "b": 0.96, "a": 0.78},
+                    "_LeftColor": {"r": 0.82, "g": 0.96, "b": 1.00, "a": 1.0},
+                    "_RightColor": {"r": 0.56, "g": 0.84, "b": 0.88, "a": 1.0},
+                    "_GChannel": {"r": 0.86, "g": 1.08, "b": 1.12, "a": 1.0},
+                    "_DissolveColor": {"r": 0.84, "g": 0.96, "b": 0.98, "a": 1.0},
+                }
+            else:
+                ef_colors = {
+                    "_DiffuseColor": {"r": 1.00, "g": 0.94, "b": 0.62, "a": 0.85},
+                    "_LeftColor": {"r": 1.00, "g": 0.96, "b": 0.76, "a": 1.0},
+                    "_RightColor": {"r": 1.00, "g": 0.92, "b": 0.56, "a": 1.0},
+                    "_GChannel": {"r": 1.25, "g": 1.16, "b": 0.72, "a": 1.0},
+                    "_DissolveColor": {"r": 1.00, "g": 0.96, "b": 0.78, "a": 1.0},
+                }
             mtt["m_SavedProperties"]["m_Colors"] = [
                 (ck, ef_colors.get(ck, cv)) for ck, cv in mtt["m_SavedProperties"]["m_Colors"]
             ]
-            return add_obj(tmpl_mat_fx, mtt)
+            return [add_obj(tmpl_mat_fx, mtt)]
 
     def build_form_subtree(form_key: str, form_root_name: str, rig: dict, meshes_map: dict[str, dict], scale_val: float, default_enabled: bool):
         nodes = rig["nodes"]
@@ -1423,14 +1825,30 @@ def build_battle_bundle(
                 bnames = [nodes[str(btp)]["name"] for btp in mdata["bone_t_pids"]]
                 rb = mdata["root_bone_t_pid"]
                 rb_name = nodes[str(rb)]["name"] if str(rb) in nodes else (bnames[0] if bnames else "")
-                mesh_tt = build_unity2019_mesh_tt(tmpl_mesh.read_typetree(), f"mesh_{safe_name}", mdata, bnames, rb_name)
+                if form_key == "tongshuai" and "Alpha" in smr_name and "_EF" not in smr_name:
+                    parts = partition_alpha_mid_triangles(mdata, bnames, split_hair=False)
+                    submesh_tags = [p[0] for p in parts]
+                    submesh_tris = [p[1] for p in parts]
+                    print(f"  Battle multi-submesh {smr_name}: {[(t, len(tr)) for t, tr in parts]}")
+                elif form_key == "putong" and "Weapon" in smr_name and "_EF" not in smr_name:
+                    parts = partition_putong_weapon_triangles(mdata, bnames, split_hair=False)
+                    submesh_tags = [p[0] for p in parts]
+                    submesh_tris = [p[1] for p in parts]
+                    print(f"  Battle multi-submesh {smr_name}: {[(t, len(tr)) for t, tr in parts]}")
+                else:
+                    submesh_tags = ["solid"]
+                    submesh_tris = None
+                if "_EF" not in smr_name and form_key in ("putong", "kuangbao"):
+                    mdata = smooth_mirrored_seam_normals(mdata)
+                mesh_tt = build_unity2019_mesh_tt(tmpl_mesh.read_typetree(), f"mesh_{safe_name}", mdata, bnames, rb_name, submesh_tris=submesh_tris)
                 mesh_pid = add_obj(tmpl_mesh, mesh_tt)
-                mat_pid = create_material_for_smr(form_key, smr_name, mdata)
+                mat_pids = create_materials_for_smr(form_key, smr_name, mdata, submesh_tags)
+                assert len(mat_pids) == len(mesh_tt["m_SubMeshes"]), f"Material/SubMesh count mismatch on {smr_name}"
 
                 smr_tt = copy.deepcopy(tmpl_smr.read_typetree())
                 smr_tt["m_GameObject"] = {"m_FileID": 0, "m_PathID": go_pid}
                 smr_tt["m_Enabled"] = 1 if default_enabled else 0
-                smr_tt["m_Materials"] = [{"m_FileID": 0, "m_PathID": mat_pid}]
+                smr_tt["m_Materials"] = [{"m_FileID": 0, "m_PathID": mp} for mp in mat_pids]
                 smr_tt["m_Mesh"] = {"m_FileID": 0, "m_PathID": mesh_pid}
                 smr_tt["m_Bones"] = [{"m_FileID": 0, "m_PathID": old_to_new_tr[btp]} for btp in mdata["bone_t_pids"]]
                 smr_tt["m_RootBone"] = {"m_FileID": 0, "m_PathID": old_to_new_tr[rb]} if rb in old_to_new_tr else {"m_FileID": 0, "m_PathID": old_to_new_tr[old_root_pid]}
@@ -1488,55 +1906,110 @@ def build_battle_bundle(
 
         return old_to_new_tr[old_root_pid], created_pbr_go_pids, created_smr_paths
 
-    ts_root_tr, ts_pbr_go_pids, ts_smr_paths = build_form_subtree("tongshuai", "Form_TongShuai", rig_ts, meshes_ts, 0.89, default_enabled=True)
+    # Mount ALL 3 forms under hero_zeo_skin:
+    #   Form A (Form_PuTong — bertopi): active by default before first Ultimate!
+    #   Form B (Form_TongShuai — kuning phoenix): hidden at spawn, enabled on Ult #1, #3, #5...
+    #   Form C (Form_KuangBao — merah naga): hidden at spawn, enabled on Ult #2, #4, #6...
+    pt_root_tr, pt_pbr_go_pids, pt_smr_paths = build_form_subtree("putong",    "Form_PuTong",    rig_pt, meshes_pt, 0.89, default_enabled=True)
+    ts_root_tr, ts_pbr_go_pids, ts_smr_paths = build_form_subtree("tongshuai", "Form_TongShuai", rig_ts, meshes_ts, 0.89, default_enabled=False)
+    kb_root_tr, kb_pbr_go_pids, kb_smr_paths = build_form_subtree("kuangbao",  "Form_KuangBao",  rig_kb, meshes_kb, 0.89, default_enabled=False)
 
+    kept_children.append({"m_FileID": 0, "m_PathID": pt_root_tr})
     kept_children.append({"m_FileID": 0, "m_PathID": ts_root_tr})
+    kept_children.append({"m_FileID": 0, "m_PathID": kb_root_tr})
     inner_tr_tt["m_Children"] = kept_children
     sf.objects[inner_tr_pid].save_typetree(inner_tr_tt)
     saved_tts[inner_tr_pid] = inner_tr_tt
 
-    # Update ObjectOption2.renderObject with PBR GameObject PathIDs (CRITICAL: MLBB types renderObject as GameObject[]!)
+    # Register PBR hero GameObjects of ALL 3 forms in ObjectOption2.renderObject
+    all_pbr_go_pids = pt_pbr_go_pids + ts_pbr_go_pids + kb_pbr_go_pids
     for o in sf.objects.values():
         if o.type.name == "MonoBehaviour":
             tt = o.read_typetree()
             if "renderObject" in tt:
-                tt["renderObject"] = [{"m_FileID": 0, "m_PathID": pid} for pid in ts_pbr_go_pids]
+                tt["renderObject"] = [{"m_FileID": 0, "m_PathID": pid} for pid in all_pbr_go_pids]
                 o.save_typetree(tt)
                 break
 
-    # Build 100% genuine Generic Avatar covering EVERY node under inner_tr_pid (`hero_zeo_skin`)
+    # Build 100% genuine Generic Avatar covering EVERY node across all 3 forms under hero_zeo_skin
     av_obj = next(o for o in sf.objects.values() if o.type.name == "Avatar")
     new_av_tt = build_generic_avatar_tt(av_obj.read_typetree(), sf, inner_tr_pid, "fbx_zeo_edrasAvatar", saved_tts)
     av_obj.save_typetree(new_av_tt)
     print(f"  Built Generic Avatar '{new_av_tt['m_Name']}' (nodes={len(new_av_tt['m_TOS'])}, m_AvatarSize={new_av_tt['m_AvatarSize']})")
 
-    # Build all 24 Single-Form TongShuai AnimationClips
+    def make_form_vis_consts(active_bank: str) -> list[tuple[str, int, int, Any]]:
+        """Explicitly lock scale (0.89 vs 0.0001) AND SMR.m_Enabled (1.0 vs 0.0) across all 3 forms."""
+        s_a = [0.89, 0.89, 0.89] if active_bank == "A" else [0.0001, 0.0001, 0.0001]
+        s_b = [0.89, 0.89, 0.89] if active_bank == "B" else [0.0001, 0.0001, 0.0001]
+        s_c = [0.89, 0.89, 0.89] if active_bank == "C" else [0.0001, 0.0001, 0.0001]
+        consts: list[tuple[str, int, int, Any]] = [
+            ("Form_PuTong",    3, TYPE_TRANSFORM, s_a),
+            ("Form_TongShuai", 3, TYPE_TRANSFORM, s_b),
+            ("Form_KuangBao",  3, TYPE_TRANSFORM, s_c),
+        ]
+        for sp in pt_smr_paths:
+            consts.append((sp, CRC_ENABLED, TYPE_SMR, 1.0 if active_bank == "A" else 0.0))
+        for sp in ts_smr_paths:
+            consts.append((sp, CRC_ENABLED, TYPE_SMR, 1.0 if active_bank == "B" else 0.0))
+        for sp in kb_smr_paths:
+            consts.append((sp, CRC_ENABLED, TYPE_SMR, 1.0 if active_bank == "C" else 0.0))
+        return consts
+
+    const_a = make_form_vis_consts("A")
+    const_b = make_form_vis_consts("B")
+    const_c = make_form_vis_consts("C")
+
     tmpl_clip_tt = tmpl_clip.read_typetree()
     clip_pids: list[int] = []
-    state_specs: list[tuple[int, str, bool]] = []
-    const_ts = [("Form_TongShuai", 3, TYPE_TRANSFORM, [0.89, 0.89, 0.89])]
+    bank_a_specs: list[tuple[int, str, bool]] = []
+    bank_b_specs: list[tuple[int, str, bool]] = []
+    bank_c_specs: list[tuple[int, str, bool]] = []
 
-    for code, state_name, is_loop, target_dur, ts_cname, vert_key, ts_u0, ts_u1, vmode in LING_ACTION_SPEC:
-        state_specs.append((code, state_name, is_loop))
+    # Bank A (Form A PuTong — bertopi, 23 non-Ult states)
+    for code, state_name, is_loop, target_dur, pt_cname, vert_key, u0, u1, vmode in PUTONG_ACTION_SPEC:
+        bank_a_specs.append((code, state_name, is_loop))
         vcurve = ling_vert_curves.get(vert_key) if vert_key else None
+        ba, fa = resample_edras_clip(clips_pt[pt_cname], "Form_PuTong", target_dur, 30.0, vcurve, 0.89, u0, u1, vert_mode=vmode)
+        cl = build_unity2019_clip_tt(tmpl_clip, tmpl_clip_tt, state_name, target_dur, is_loop, 30.0, ba, fa, const_a)
+        clip_pids.append(add_obj(tmpl_clip, cl))
 
+    # Bank B (Form B TongShuai — kuning phoenix, 24 states)
+    for code, state_name, is_loop, target_dur, ts_cname, vert_key, u0, u1, vmode in LING_ACTION_SPEC:
+        bank_b_specs.append((code, state_name, is_loop))
+        vcurve = ling_vert_curves.get(vert_key) if vert_key else None
+        cname_out = f"B_{state_name}"
         if code == 30:
-            # DYNAMIC 3-PHASE ULTIMATE (skill3): KIdle_TIdle_End aerial spin -> Home Golden Phoenix flourish -> Spell3B slam!
             b_ult, f_ult = build_light_ult_clip(
                 clips_ts["KIdle_TIdle_End"], clips_ts["Home"], clips_ts["Spell3B"],
                 "Form_TongShuai", 0.89, vcurve or [0.0, 4.5, 0.0],
                 target_dur=target_dur, blend_frames=4, fps=30.0,
             )
-            cl_ult = build_unity2019_clip_tt(tmpl_clip, tmpl_clip_tt, "skill3", target_dur, False, 30.0, b_ult, f_ult, const_ts)
-            clip_pids.append(add_obj(tmpl_clip, cl_ult))
+            cl = build_unity2019_clip_tt(tmpl_clip, tmpl_clip_tt, cname_out, target_dur, False, 30.0, b_ult, f_ult, const_b)
         else:
-            ba, fa = resample_edras_clip(clips_ts[ts_cname], "Form_TongShuai", target_dur, 30.0, vcurve, 0.89, ts_u0, ts_u1, vert_mode=vmode)
-            cl = build_unity2019_clip_tt(tmpl_clip, tmpl_clip_tt, state_name, target_dur, is_loop, 30.0, ba, fa, const_ts)
-            clip_pids.append(add_obj(tmpl_clip, cl))
+            ba, fa = resample_edras_clip(clips_ts[ts_cname], "Form_TongShuai", target_dur, 30.0, vcurve, 0.89, u0, u1, vert_mode=vmode)
+            cl = build_unity2019_clip_tt(tmpl_clip, tmpl_clip_tt, cname_out, target_dur, is_loop, 30.0, ba, fa, const_b)
+        clip_pids.append(add_obj(tmpl_clip, cl))
 
-    # Build 24-State Single-Form AnimatorController
+    # Bank C (Form C KuangBao — merah naga, 24 states)
+    for code, state_name, is_loop, target_dur, kb_cname, vert_key, u0, u1, vmode in KUANGBAO_ACTION_SPEC:
+        bank_c_specs.append((code, state_name, is_loop))
+        vcurve = ling_vert_curves.get(vert_key) if vert_key else None
+        cname_out = f"C_{state_name}"
+        if code == 30:
+            b_ult, f_ult = build_light_ult_clip(
+                clips_kb["Tldle_Kldle_End"], clips_kb["Home"], clips_kb["Spell3_Idle"],
+                "Form_KuangBao", 0.89, vcurve or [0.0, 4.5, 0.0],
+                target_dur=target_dur, blend_frames=4, fps=30.0,
+            )
+            cl = build_unity2019_clip_tt(tmpl_clip, tmpl_clip_tt, cname_out, target_dur, False, 30.0, b_ult, f_ult, const_c)
+        else:
+            ba, fa = resample_edras_clip(clips_kb[kb_cname], "Form_KuangBao", target_dur, 30.0, vcurve, 0.89, u0, u1, vert_mode=vmode)
+            cl = build_unity2019_clip_tt(tmpl_clip, tmpl_clip_tt, cname_out, target_dur, is_loop, 30.0, ba, fa, const_c)
+        clip_pids.append(add_obj(tmpl_clip, cl))
+
+    # Build 71-State 3-Form Ultimate-Switching AnimatorController
     ctrl_obj = next(o for o in sf.objects.values() if o.type.name == "AnimatorController")
-    new_ctrl_tt = build_single_form_controller(ctrl_obj.read_typetree(), clip_pids, state_specs)
+    new_ctrl_tt = build_three_form_controller(ctrl_obj.read_typetree(), clip_pids, bank_a_specs, bank_b_specs, bank_c_specs)
     ctrl_obj.save_typetree(new_ctrl_tt)
 
     # Point Animator.m_Avatar to our new Generic Avatar (`fbx_zeo_edrasAvatar`)
@@ -1601,7 +2074,7 @@ def build_battle_bundle(
     ]
     ab_obj.save_typetree(ab_tt)
 
-    new_cab = "CAB-" + hashlib.md5(f"ling_edras_light_{bundle_name}_v3_3_hd".encode()).hexdigest()
+    new_cab = "CAB-" + hashlib.md5(f"ling_edras_3form_{bundle_name}_v4_0".encode()).hexdigest()
     old_cab = next(k for k in bf.files.keys() if k.startswith("CAB-") and not k.endswith(".resS"))
     bf.files[new_cab] = bf.files.pop(old_cab)
     for rk in list(bf.files.keys()):
@@ -1681,6 +2154,9 @@ def verify_built_bundle(path: Path):
                 check_pptr("SMR.bone", b)
             for m in tt["m_Materials"]:
                 check_pptr("SMR.mat", m)
+            if tt["m_Mesh"]["m_PathID"] in sf.objects:
+                m_sm = len(sf.objects[tt["m_Mesh"]["m_PathID"]].read_typetree()["m_SubMeshes"])
+                assert len(tt["m_Materials"]) == m_sm, f"SMR material count {len(tt['m_Materials'])} != submesh count {m_sm}"
         elif o.type.name == "Material":
             for tk, tv in tt["m_SavedProperties"]["m_TexEnvs"]:
                 check_pptr(f"Mat({tt['m_Name']}).{tk}", tv["m_Texture"])
@@ -1694,9 +2170,10 @@ def verify_built_bundle(path: Path):
             expected_as = 384 + 112 * n + (0, 4, -8, -4)[n % 4]
             assert tt["m_AvatarSize"] == expected_as, f"Bad m_AvatarSize: {tt['m_AvatarSize']} vs {expected_as}"
             av_paths = {v for _, v in tt["m_TOS"]}
-            assert n >= 100, f"Avatar missing Edras bones! Only {n} nodes"
+            assert n >= 290, f"Avatar missing 3-form Edras bones! Only {n} nodes"
+            assert "Form_PuTong/Bip001" in av_paths, "Avatar missing Form_PuTong/Bip001!"
             assert "Form_TongShuai/Bip001" in av_paths, "Avatar missing Form_TongShuai/Bip001!"
-            assert "Form_KuangBao/Bip001" not in av_paths, "Form_KuangBao must be fully removed!"
+            assert "Form_KuangBao/Bip001" in av_paths, "Avatar missing Form_KuangBao/Bip001!"
             av_info = f"{tt['m_Name']}(nodes={n}, sz={tt['m_AvatarSize']})"
         elif o.type.name == "Animator":
             assert tt["m_Avatar"]["m_PathID"] in all_pids and tt["m_Avatar"]["m_PathID"] != 0, "Animator.m_Avatar must be populated!"
@@ -1731,12 +2208,63 @@ def verify_built_bundle(path: Path):
             expected_cs = 612 + 296 * len(states) + 80 * n_t + 32 * n_c
             assert tt["m_ControllerSize"] == expected_cs, f"Bad m_ControllerSize: {tt['m_ControllerSize']} vs {expected_cs}"
             assert len(sm0["m_SelectorStateConstantArray"]) == 2
-            assert len(states) == 24, f"Expected 24 single-form states, got {len(states)}"
+            assert len(states) == 71, f"Expected 71 3-form states (23+24+24), got {len(states)}"
             tos = dict(tt["m_TOS"])
             s_names = [tos[s["data"]["m_NameID"]] for s in states]
-            assert not any(x.startswith("B_") for x in s_names), "Unexpected dual-form B_ states!"
-            assert "skill3" in s_names and "fight_idle" in s_names
-            ctrl_info = f"states={len(states)}, ctrlSize={tt['m_ControllerSize']}, clips={len(tt['m_AnimationClips'])}"
+            assert s_names[0] == "fight_idle", f"Default state[0] must be Form A fight_idle, got {s_names[0]}"
+            assert "B_skill3" in s_names and "C_skill3" in s_names and "skill3" not in s_names
+
+            # Simulate full MLBB match state-machine transitions directly on the compiled AnimatorController!
+            def _step(cur_idx: int, action_code: int) -> int | None:
+                for tr in states[cur_idx]["data"]["m_TransitionConstantArray"]:
+                    conds = tr["data"]["m_ConditionConstantArray"]
+                    if len(conds) == 1 and int(round(conds[0]["data"]["m_EventThreshold"])) == action_code:
+                        return int(tr["data"]["m_DestinationState"])
+                return None
+
+            def _bank_of(idx: int) -> str:
+                nm = s_names[idx]
+                if nm.startswith("B_"):
+                    return "B"
+                if nm.startswith("C_"):
+                    return "C"
+                return "A"
+
+            cur = sm0["m_DefaultState"]
+            assert _bank_of(cur) == "A"
+            # Pre-ult match actions: must stay in Form A forever until Ult!
+            for act in (905, 70, 80, 10, 21, 61, 90, 905, 70):
+                nxt = _step(cur, act)
+                if nxt is not None:
+                    cur = nxt
+                assert _bank_of(cur) == "A", f"Left Form A before Ult on action {act} -> {s_names[cur]}"
+            # Ult #1 -> Form B (B_skill3), no double-trigger on action==30
+            cur = _step(cur, 30)
+            assert s_names[cur] == "B_skill3", f"Ult #1 expected B_skill3, got {s_names[cur]}"
+            assert _step(cur, 30) is None, "B_skill3 must NOT re-trigger on action==30!"
+            for act in (80, 21, 61, 90, 905, 70):
+                cur = _step(cur, act)
+                assert _bank_of(cur) == "B", f"Left Form B on non-ult action {act} -> {s_names[cur]}"
+            # Ult #2 -> Form C (C_skill3), no double-trigger on action==30
+            cur = _step(cur, 30)
+            assert s_names[cur] == "C_skill3", f"Ult #2 expected C_skill3, got {s_names[cur]}"
+            assert _step(cur, 30) is None, "C_skill3 must NOT re-trigger on action==30!"
+            for act in (80, 22, 62, 903, 90, 905, 70):
+                cur = _step(cur, act)
+                assert _bank_of(cur) == "C", f"Left Form C on non-ult action {act} -> {s_names[cur]}"
+            # Ult #3 -> Form B, Ult #4 -> Form C, Ult #5 -> Form B
+            for expected_ult, exit_act in [("B_skill3", 70), ("C_skill3", 80), ("B_skill3", 70)]:
+                cur = _step(cur, 30)
+                assert s_names[cur] == expected_ult, f"Expected {expected_ult}, got {s_names[cur]}"
+                cur = _step(cur, exit_act)
+            # Verify NO transition from Bank B or Bank C ever returns to Bank A!
+            for idx, st in enumerate(states):
+                if _bank_of(idx) in ("B", "C"):
+                    for tr in st["data"]["m_TransitionConstantArray"]:
+                        dst = int(tr["data"]["m_DestinationState"])
+                        assert _bank_of(dst) != "A", f"Illegal return to Form A: {s_names[idx]} -> {s_names[dst]}"
+
+            ctrl_info = f"states={len(states)}, ctrlSize={tt['m_ControllerSize']}, clips={len(tt['m_AnimationClips'])}, FSM=A->B<->C OK"
         elif o.type.name == "MonoBehaviour" and "renderObject" in tt:
             for r in tt["renderObject"]:
                 check_pptr("ObjectOption2.renderObject", r)
@@ -1761,8 +2289,8 @@ def verify_built_bundle(path: Path):
     ext_in_pt = {(pp["m_FileID"], pp["m_PathID"]) for pp in ab_tt2["m_PreloadTable"] if pp["m_FileID"] != 0}
     assert not (ext_used - ext_in_pt), f"Missing external PPtrs in m_PreloadTable: {ext_used - ext_in_pt}"
     assert not dangling, f"Dangling PPtrs found in {path.name}: {dangling[:10]}"
-    assert smr_count == 4, f"Expected 4 TongShuai SMRs, got {smr_count}"
-    assert clip_count == 24, f"Expected 24 clips, got {clip_count}"
+    assert smr_count == 16, f"Expected 16 3-form SMRs (5+4+7), got {smr_count}"
+    assert clip_count == 71, f"Expected 71 clips (23+24+24), got {clip_count}"
     print(f"  VERIFIED {path.name}: 0 dangling, ext_preload={len(ext_in_pt)}, SMRs={smr_count}, Clips={clip_count}, Avatar={av_info}, Ctrl=({ctrl_info})")
 
 
@@ -1770,16 +2298,30 @@ def main():
     ling_vert = load_ling_vertical_curves()
     print("Loaded Ling vertical leap curves:", {k: (len(v), round(max(v), 2)) for k, v in ling_vert.items()})
 
+    rig_pt = json.loads((EXTRACT_DIR / "putong/rig.json").read_text())
     rig_ts = json.loads((EXTRACT_DIR / "tongshuai/rig.json").read_text())
+    rig_kb = json.loads((EXTRACT_DIR / "kuangbao/rig.json").read_text())
 
+    needed_pt = set(x[4] for x in PUTONG_ACTION_SPEC)
     needed_ts = set(x[4] for x in LING_ACTION_SPEC) | {"KRun_TRun_End", "KIdle_TIdle_End", "Home", "Spell3A", "Spell3B"}
+    needed_kb = set(x[4] for x in KUANGBAO_ACTION_SPEC) | {"Tldle_Kldle_End", "Home", "Spell3_Idle"}
+
+    clips_pt = {k: json.loads((EXTRACT_DIR / f"putong/clips/{k}.json").read_text()) for k in needed_pt}
     clips_ts = {k: json.loads((EXTRACT_DIR / f"tongshuai/clips/{k}.json").read_text()) for k in needed_ts}
+    clips_kb = {k: json.loads((EXTRACT_DIR / f"kuangbao/clips/{k}.json").read_text()) for k in needed_kb}
 
-    # Load HD Blender-remastered meshes for main battle bundle, original _Mid for extlow
-    meshes_ts_hd = {s["name"]: json.loads((EXTRACT_DIR / f"tongshuai/meshes_hd/{s['name']}.json").read_text()) for s in rig_ts["smrs"]}
-    meshes_ts_low = {s["name"]: json.loads(Path(s["mesh_file"]).read_text()) for s in rig_ts["smrs"]}
+    # Lean high-clarity battle meshes across all 3 forms (~22.5k tris total, only ~7.5k active at once!)
+    meshes_pt = {s["name"]: json.loads(Path(s["mesh_file"]).read_text()) for s in rig_pt["smrs"]}
+    ts_mid_dir = EXTRACT_DIR / "tongshuai/meshes_battle_mid"
+    meshes_ts = {
+        s["name"]: json.loads((ts_mid_dir / f"{s['name']}.json").read_text())
+        if (ts_mid_dir / f"{s['name']}.json").exists()
+        else json.loads(Path(s["mesh_file"]).read_text())
+        for s in rig_ts["smrs"]
+    }
+    meshes_kb = {s["name"]: json.loads(Path(s["mesh_file"]).read_text()) for s in rig_kb["smrs"]}
 
-    # 1. Primary Battle Bundle (Full 43k-tri Blender HD Meshes + 1024px Full-Mipmap ETC2 HD Textures + HQ PBR)
+    # 1. Primary Battle Bundle (3-Form Ultimate-Switching, 512px Full-Mipmap ETC2 HD Textures)
     p_main = OUT_H_DIR / "hero_zeo_skin.unity3d"
     build_battle_bundle(
         p_main,
@@ -1787,15 +2329,14 @@ def main():
         prefab_container_key="assets/art/prefabs/hero/84_zeo/hero_zeo_skin.prefab",
         root_go_name="hero_zeo_skin",
         ling_vert_curves=ling_vert,
-        rig_ts=rig_ts,
-        clips_ts=clips_ts,
-        meshes_ts=meshes_ts_hd,
-        tex_size=(1024, 1024),
+        rig_pt=rig_pt, clips_pt=clips_pt, meshes_pt=meshes_pt,
+        rig_ts=rig_ts, clips_ts=clips_ts, meshes_ts=meshes_ts,
+        rig_kb=rig_kb, clips_kb=clips_kb, meshes_kb=meshes_kb,
+        tex_size=(512, 512),
     )
     verify_built_bundle(p_main)
 
-    # 2. Companion Battle Bundle (extlow: ALSO Full 43k-tri HD Meshes + 1024px Full-Mipmap HD Textures
-    #    so in-game stays razor-sharp HD across Medium/High/Ultra & dynamic LOD settings!)
+    # 2. Companion Battle Bundle (extlow: 3-Form Ultimate-Switching, 256px Full-Mipmap ETC2)
     p_low = OUT_H_DIR / "hero_zeo_skin_extlow_add.unity3d"
     build_battle_bundle(
         p_low,
@@ -1803,10 +2344,10 @@ def main():
         prefab_container_key="assets/art/prefabs/hero/84_zeo/hero_zeo_skin_extlow_add.prefab",
         root_go_name="hero_zeo_skin_extlow_add",
         ling_vert_curves=ling_vert,
-        rig_ts=rig_ts,
-        clips_ts=clips_ts,
-        meshes_ts=meshes_ts_hd,
-        tex_size=(1024, 1024),
+        rig_pt=rig_pt, clips_pt=clips_pt, meshes_pt=meshes_pt,
+        rig_ts=rig_ts, clips_ts=clips_ts, meshes_ts=meshes_ts,
+        rig_kb=rig_kb, clips_kb=clips_kb, meshes_kb=meshes_kb,
+        tex_size=(256, 256),
     )
     verify_built_bundle(p_low)
 
